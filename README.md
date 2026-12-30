@@ -170,3 +170,35 @@ python -m unittest discover -s tests -v
 ```
 
 Automated integration tests use real local MCP servers and report generation. Model responses and external search responses are controlled test fixtures. Live OpenAI and provider requests require configured credentials.
+
+## Phase 7 autonomous correction
+
+The executor plans from the original instruction and discovered MCP schemas, executes
+validated steps over stdio, then evaluates the recorded evidence. The evaluator
+validates structured model assessments and checks outputs, requested report files,
+source attribution and basic consistency. Conflicting evidence is reported.
+Model confidence is advisory and does not establish correctness.
+
+When evidence is incomplete, the correction layer classifies failures and supplies
+the next planning round with the observed results and recovery options. Plans can
+reference completed steps from earlier rounds. Identical attempted calls are
+blocked, and only reviewed read-only tools are eligible for automatic transient
+retries. External actions still require explicit approval. Missing information
+can pause a task for clarification, with completed steps recovered from its
+recorded parent task on continuation.
+
+`AGENTX_MAX_EXECUTION_ITERATIONS` bounds planning and correction rounds.
+Task-scoped plans, steps, evaluations, corrections and final status are stored in
+the existing local SQLite database. Monitoring displays actual evaluation and
+correction events. Keep the database private because task content may be sensitive.
+Source consistency checks are basic and cannot independently verify every claim.
+
+Run the Phase 7 tests and full regression with
+
+```powershell
+python -m unittest discover -s tests -p test_phase7.py -v
+python -m unittest discover -s tests -v
+```
+
+The tests use scripted model responses and local MCP sessions. Live model and
+external provider calls require the corresponding credentials.

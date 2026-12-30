@@ -40,6 +40,11 @@ class MonitoringTests(unittest.IsolatedAsyncioTestCase):
                        False if server in ("fixture", "test", "Crash fixture") else requires_approval(server, tool))
         policy.start()
         self.addCleanup(policy.stop)
+        from agent.approval import is_retry_safe
+        retry = patch("agent.executor.is_retry_safe", side_effect=lambda server, tool:
+                      True if server == "fixture" else is_retry_safe(server, tool))
+        retry.start()
+        self.addCleanup(retry.stop)
 
     async def test_real_parallel_sequential_events_and_history(self):
         with tempfile.TemporaryDirectory() as directory:

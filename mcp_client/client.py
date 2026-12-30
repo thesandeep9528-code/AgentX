@@ -16,7 +16,8 @@ async def connect_session(stack, parameters: StdioServerParameters):
     seen_cursors = set()
     while True:
         page = await session.list_tools(cursor=cursor)
-        tools.extend(ToolInfo(server_name, tool.name, tool.description or "", tool.inputSchema)
+        tools.extend(ToolInfo(server_name, tool.name, tool.description or "", tool.inputSchema,
+                              getattr(tool, "outputSchema", None))
                      for tool in page.tools)
         cursor = page.nextCursor
         if not cursor:

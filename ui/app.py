@@ -70,7 +70,9 @@ def show_timeline(task_id):
                     text=f"{view['completed_steps']} of {view['total_steps']} steps completed")
     visible = {"planning.started", "plan.generated", "step.started", "tool.started",
                "tool.completed", "tool.failed", "retry.started", "approval.requested",
-               "approval.granted", "task.completed"}
+               "approval.granted", "task.completed", "evaluation.started", "evaluation.completed",
+               "issue.detected", "correction.started", "correction.plan_generated",
+               "alternative.selected", "execution.resumed", "iterations.exhausted"}
     for event in events:
         if event["event_type"] in visible:
             label = f"{event['timestamp']} · {event['event_type']}"
@@ -146,14 +148,19 @@ def workspace():
                 with st.form("clarify_" + selected):
                     answer = st.text_area("Your answer", max_chars=10000)
                     if st.form_submit_button("Continue task") and answer.strip():
-                        context = {"previous_instruction": job["instruction"], "questions": result["questions"],
-                                   "completed_steps": result.get("steps", []), "previous_context": job.get("context")}
+                        context = {"parent_task_id": selected, "previous_instruction": job["instruction"],
+                                   "questions": result["questions"]}
                         followup = job["instruction"] + "\nClarification: " + answer.strip()
                         new_id = launch_job(store, followup, selected, context)
                         st.session_state["requested_job"] = new_id
                         st.rerun()
             st.subheader("Final response")
             st.text(result.get("response") or "No final response recorded yet.")
+            issues = result.get("validation", {}).get("issues", [])
+            if issues:
+                with st.expander("Evidence validation issues"):
+                    for issue in issues:
+                        st.write(issue["message"])
             show_deliverables(result.get("deliverables", []))
             if result.get("sources"):
                 with st.expander("Sources"):

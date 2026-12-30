@@ -32,6 +32,12 @@ def plan(steps):
             "steps": steps, "questions": []}
 
 
+def evaluation(complete=True, questions=None):
+    return {"task_completed": complete, "quality_status": "complete" if complete else "incomplete",
+            "missing_information": [], "detected_issues": [], "recommended_next_action": "Continue" if not complete else "",
+            "confidence": 0.9, "questions": questions or [], "summary": "Done" if complete else ""}
+
+
 def fixture_registry():
     registry = ToolRegistry()
     for name, props in (
@@ -60,6 +66,11 @@ class ExecutorTests(unittest.IsolatedAsyncioTestCase):
                        side_effect=lambda server, tool: False if server == "test" else requires_approval(server, tool))
         policy.start()
         self.addCleanup(policy.stop)
+        from agent.approval import is_retry_safe
+        retry = patch("agent.executor.is_retry_safe", side_effect=lambda server, tool:
+                      True if server == "test" else is_retry_safe(server, tool))
+        retry.start()
+        self.addCleanup(retry.stop)
         self.logger = ExecutionLogger(":memory:")
         self.addCleanup(self.logger.close)
         self.registry = fixture_registry()
@@ -185,10 +196,9 @@ class ExecutorTests(unittest.IsolatedAsyncioTestCase):
             return response({"ok": True, "value": args["value"]})
         planner = MagicMock()
         p = plan([step("a", "first", "test", {"value": 1})])
-        planner.plan.return_value = p
+        planner.plan.side_effect = [p, plan([step("b", "second", "test", {"value": 2})])]
         planner.llm.complete_json.side_effect = [
-            {"status": "continue", "summary": "", "questions": [], "next_instruction": "Next step"},
-            {"status": "complete", "summary": "Done", "questions": [], "next_instruction": ""}]
+            evaluation(False), evaluation()]
         result = await run_instruction("Test", self.registry, {"test": FakeSession(handler)}, self.logger,
                                        settings=Settings(max_execution_iterations=2), planner=planner)
         self.assertEqual(result["status"], "completed")
@@ -200,8 +210,7 @@ class ExecutorTests(unittest.IsolatedAsyncioTestCase):
             return response({"ok": True, "value": args["value"]})
         planner = MagicMock()
         planner.plan.return_value = plan([step("a", "first", "test", {"value": 1})])
-        planner.llm.complete_json.return_value = {
-            "status": "continue", "summary": "", "questions": [], "next_instruction": "Continue"}
+        planner.llm.complete_json.return_value = evaluation(False)
         result = await run_instruction("Test", self.registry, {"test": FakeSession(handler)}, self.logger,
                                        settings=Settings(max_execution_iterations=1), planner=planner)
         self.assertEqual(result["status"], "iteration_limit")

@@ -1,11 +1,13 @@
 """Prepare factual responses and verified local deliverables from execution results."""
 
 import json
+import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from monitoring.event_manager import redact
 from .llm_client import LLMClient, LLMError
+from jsonschema import Draft202012Validator
 
 REPORTS = Path(__file__).resolve().parents[1] / "generated_reports"
 EXTENSIONS = {".pdf", ".xlsx", ".txt"}
@@ -35,6 +37,97 @@ def collect_results(result):
             if isinstance(iteration, dict) and isinstance(iteration.get("steps"), dict):
                 steps.extend(iteration["steps"].values())
     return steps
+
+
+def validate_evidence(objective, history, registry=None):
+    """Check observable evidence and report potential source disagreements."""
+    steps = collect_results({"steps": history})
+    latest = set()
+    if isinstance(history, list) and history and isinstance(history[-1], dict):
+        latest = set(history[-1].get("steps", {}))
+    elif isinstance(history, dict):
+        latest = set(history)
+    issues, sources, facts, seen_urls = [], [], {}, set()
+    formats = set()
+
+    def issue(code, message, step_id=None, blocking=True):
+        issues.append({"code": code, "message": message, "step_id": step_id, "blocking": blocking})
+
+    for step in steps:
+        sid = step.get("step_id")
+        current = sid in latest
+        if step.get("execution_status") != "completed":
+            if current:
+                issue("failed_step", "A required step did not complete.", sid)
+            continue
+        output = step.get("output_result")
+        if output is None or output == {} or output == [] or output == "":
+            issue("empty_output", "The tool returned no usable output.", sid, current)
+            continue
+        if registry:
+            try:
+                schema = registry.get(step["server_name"], step["tool_name"]).output_schema
+                if schema and not Draft202012Validator(schema).is_valid(output):
+                    issue("invalid_output", "Output does not match the discovered MCP schema.", sid, current)
+            except (KeyError, ValueError):
+                issue("invalid_output", "Tool metadata is unavailable.", sid, current)
+        if isinstance(output, dict):
+            if output.get("ok") is False:
+                issue("tool_failure", "The tool reported failure.", sid, current)
+            for field in ("results", "flight_results", "airlines"):
+                if field in output and (not isinstance(output[field], list) or not output[field]):
+                    issue("empty_results", f"The {field} collection is empty or malformed.", sid, current)
+            if "text" in output and not str(output["text"] or "").strip():
+                issue("empty_output", "The extracted text is empty.", sid, current)
+            if step.get("server_name") == "AgentX Documents" and output.get("ok") is True:
+                path = verified_report(output.get("path"))
+                if path:
+                    formats.add(path.suffix.lower())
+                else:
+                    issue("missing_file", "The reported deliverable does not exist.", sid, current)
+            records = output.get("results", [])
+            if not isinstance(records, list):
+                records = []
+            for record in records:
+                if not isinstance(record, dict):
+                    issue("missing_fields", "A result entry is not an object.", sid, current)
+                    continue
+                if step.get("server_name") == "AgentX Research" and not all(
+                    isinstance(record.get(field), str) and record[field].strip()
+                    for field in ("title", "url")
+                ):
+                    issue("missing_fields", "A research result lacks a title or source URL.", sid, current)
+                url = record.get("url")
+                if isinstance(url, str) and url:
+                    normalized = url.split("#", 1)[0].rstrip("/")
+                    if normalized in seen_urls:
+                        issue("duplicate_source", "A source URL occurs more than once.", sid, False)
+                    else:
+                        seen_urls.add(normalized)
+                        sources.append({"url": url, "title": record.get("title") or url})
+                entity = record.get("name") or record.get("title") or record.get("id") or url
+                if not isinstance(entity, (str, int)):
+                    continue
+                key = str(entity).strip().casefold()
+                for field in ("price", "total", "amount", "currency", "date", "availability", "status"):
+                    if field not in record or record[field] is None:
+                        continue
+                    fact_key = (key, field)
+                    value = json.dumps(record[field], sort_keys=True, default=str)
+                    if fact_key in facts and facts[fact_key] != value:
+                        issue("source_conflict", f"Sources disagree on {field} for {entity}.", sid)
+                    else:
+                        facts[fact_key] = value
+    requested = set()
+    if re.search(r"\bpdf\b", objective, re.I):
+        requested.add(".pdf")
+    if re.search(r"\b(excel|xlsx|spreadsheet)\b", objective, re.I):
+        requested.add(".xlsx")
+    for ext in sorted(requested - formats):
+        issue("missing_format", f"The requested {ext} deliverable has not been verified.")
+    if not steps:
+        issue("no_evidence", "No execution evidence is available.")
+    return {"issues": issues, "sources": sources, "verified_formats": sorted(formats)}
 
 
 def process_result(instruction, result, llm=None):
@@ -83,6 +176,7 @@ def process_result(instruction, result, llm=None):
                 response = answer["response"].strip()
         except LLMError:
             pass
+    validation = validate_evidence(instruction, result.get("steps", [])) if steps else {"issues": [], "sources": [], "verified_formats": []}
     return {"response": redact(response, bounded=False), "sources": redact(list(sources.values()), bounded=False),
             "deliverables": list(deliverables.values()), "questions": result.get("questions", []),
-            "steps": steps}
+            "steps": steps, "validation": validation}

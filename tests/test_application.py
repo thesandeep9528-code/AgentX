@@ -49,7 +49,9 @@ class ScriptedModel:
         if system.startswith("You are the AgentX planning"):
             return self.plans[json.loads(user)["instruction"]]
         if system.startswith("Evaluate"):
-            return {"status": "complete", "summary": "Evidence collected.", "questions": [], "next_instruction": ""}
+            return {"task_completed": True, "quality_status": "complete", "missing_information": [],
+                    "detected_issues": [], "recommended_next_action": "", "confidence": 0.9,
+                    "summary": "Evidence collected.", "questions": []}
         return {"response": "The recorded results are available."}
 
 

@@ -11,10 +11,12 @@ class ToolInfo:
     name: str
     description: str
     input_schema: dict
+    output_schema: dict | None = None
 
     def as_dict(self):
         return {"server_name": self.server_name, "tool_name": self.name,
-                "description": self.description, "input_schema": self.input_schema}
+                "description": self.description, "input_schema": self.input_schema,
+                "output_schema": self.output_schema}
 
 
 class ToolRegistry:
@@ -26,6 +28,8 @@ class ToolRegistry:
         if key in self._tools:
             raise ValueError("Duplicate MCP tool.")
         Draft202012Validator.check_schema(tool.input_schema)
+        if tool.output_schema:
+            Draft202012Validator.check_schema(tool.output_schema)
         self._tools[key] = tool
 
     def get(self, server_name: str, tool_name: str) -> ToolInfo:

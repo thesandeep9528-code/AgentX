@@ -12,3 +12,9 @@ AUTOMATIC_TOOLS = {
 
 def requires_approval(server_name, tool_name):
     return tool_name not in AUTOMATIC_TOOLS.get(server_name, ())
+
+
+def is_retry_safe(server_name, tool_name):
+    """Only reviewed read-only tools may be retried automatically."""
+    return (not requires_approval(server_name, tool_name)
+            and server_name != "AgentX Documents")
