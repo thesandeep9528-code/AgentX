@@ -44,7 +44,7 @@ class TaskMonitor:
                     "depends_on": data.get("depends_on", []), "input": event.get("input_summary"),
                     "output": event.get("output_summary"), "duration": event.get("duration"),
                     "error": event.get("error_message")}
-        if kind in ("tool.started", "tool.completed", "tool.failed", "retry.started"):
+        if kind in ("tool.started", "tool.completed", "tool.failed", "retry.started") or kind.startswith("research."):
             task["timeline"].append(event)
             task["timeline"].sort(key=lambda item: (item["timestamp"], item.get("sequence", 0)))
 

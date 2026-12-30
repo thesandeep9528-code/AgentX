@@ -57,6 +57,8 @@ def classify_error(error, *, registry=None, server=None, tool=None):
         return ErrorDecision("approval_required", user_intervention=True)
     if "dependency" in message:
         return ErrorDecision("dependency_failure")
+    if "research reports require extracted" in message:
+        return ErrorDecision("invalid_arguments", argument_correction=True)
     if any(x in message for x in ("invalid arguments", "resolved tool arguments", "invalid resolved arguments",
                                   "invalid_argument", "invalid_airport", "invalid_date", "invalid_query")):
         return ErrorDecision("invalid_arguments", argument_correction=safe, alternative_tools=options)

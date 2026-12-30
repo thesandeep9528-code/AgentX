@@ -2,6 +2,7 @@
 
 import http.client
 import ipaddress
+import json
 import socket
 import ssl
 from html.parser import HTMLParser
@@ -20,16 +21,33 @@ class TextParser(HTMLParser):
         super().__init__()
         self.hidden = 0
         self.parts = []
+        self.title = ""
+        self.in_title = False
+        self.canonical = None
+        self.metadata = {}
 
     def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "title":
+            self.in_title = True
+        if tag == "link" and "canonical" in (attrs.get("rel") or "").lower().split():
+            self.canonical = attrs.get("href")
+        if tag == "meta":
+            key = (attrs.get("property") or attrs.get("name") or "").lower()
+            if key in {"author", "article:published_time", "date", "og:title", "description"}:
+                self.metadata[key] = (attrs.get("content") or "")[:500]
         if tag in {"script", "style", "noscript"}:
             self.hidden += 1
 
     def handle_endtag(self, tag):
+        if tag == "title":
+            self.in_title = False
         if tag in {"script", "style", "noscript"} and self.hidden:
             self.hidden -= 1
 
     def handle_data(self, data):
+        if self.in_title:
+            self.title += data.strip() + " "
         if not self.hidden and data.strip():
             self.parts.append(data.strip())
 
@@ -49,20 +67,35 @@ class PublicHTTPSConnection(http.client.HTTPSConnection):
             raise
 
 
-@mcp.tool(structured_output=True, description="Search the web with Brave Search. Returns only provider results.")
+@mcp.tool(structured_output=True, description="Search Brave for one query or a JSON array of up to five queries. Returns provider results.")
 def web_search(query: str) -> dict[str, object]:
-    if not query.strip() or len(query) > 400:
-        return failure("invalid_query", "Query must contain 1–400 characters.")
+    if not query.strip() or len(query) > 2200:
+        return failure("invalid_query", "Provide a query or a JSON array of up to five queries.")
     key = load_settings().web_search_api_key
     if not key:
         return failure("missing_credentials", "Configure WEB_SEARCH_API_KEY for Brave Search.")
-    data, error = request_json("GET", "https://api.search.brave.com/res/v1/web/search",
-                               params={"q": query}, headers={"X-Subscription-Token": key, "Accept": "application/json"})
-    if error:
-        return error
-    results = data.get("web", {}).get("results", [])
-    return success(results=[{"title": r.get("title"), "url": r.get("url"),
-                             "description": r.get("description")} for r in results])
+    try:
+        queries = json.loads(query) if query.lstrip().startswith("[") else [query]
+    except ValueError:
+        return failure("invalid_query", "Invalid query array.")
+    if not isinstance(queries, list) or not 1 <= len(queries) <= 5 or any(
+        not isinstance(q, str) or not q.strip() or len(q) > 400 for q in queries
+    ):
+        return failure("invalid_query", "Provide up to five nonempty queries.")
+    results, errors = [], []
+    for q in dict.fromkeys(queries):
+        data, error = request_json("GET", "https://api.search.brave.com/res/v1/web/search",
+            params={"q": q}, headers={"X-Subscription-Token": key, "Accept": "application/json"})
+        if error:
+            errors.append({"query": q, "error": error.get("error")})
+            continue
+        for r in data.get("web", {}).get("results", []):
+            results.append({"title": r.get("title"), "url": r.get("url"),
+                "description": r.get("description"), "snippet": r.get("description"),
+                "published_at": r.get("page_age") or r.get("age"), "query": q})
+    if errors and not results:
+        return {"ok": False, "error": errors[0]["error"] or {"code": "provider_error", "message": "Search failed."}}
+    return success(results=results, query_errors=errors)
 
 
 @mcp.tool(structured_output=True, description="Extract text from a public HTTPS webpage, with bounded downloads and redirects.")
@@ -103,7 +136,16 @@ def extract_webpage(url: str) -> dict[str, object]:
                     parser = TextParser()
                     parser.feed(text)
                     text = " ".join(parser.parts)
-                return success(url=url, text=text)
+                    canonical = urljoin(url, parser.canonical) if parser.canonical else url
+                    if (urlsplit(canonical).scheme != "https" or urlsplit(canonical).hostname != host
+                            or urlsplit(canonical).username or urlsplit(canonical).password):
+                        canonical = url
+                    return success(url=url, canonical_url=canonical, text=text[:100_000],
+                        title=parser.title.strip() or parser.metadata.get("og:title"),
+                        author=parser.metadata.get("author"),
+                        published_at=parser.metadata.get("article:published_time") or parser.metadata.get("date"),
+                        description=parser.metadata.get("description"), truncated=len(text) > 100_000)
+                return success(url=url, canonical_url=url, text=text[:100_000], truncated=len(text) > 100_000)
             finally:
                 conn.close()
         return failure("redirect_limit", "Too many redirects.")
@@ -116,6 +158,18 @@ def summarize_sources(content: str) -> dict[str, object]:
     if not content.strip() or len(content) > 100_000:
         return failure("invalid_content", "Provide 1–100,000 characters of source text.")
     import re
+    try:
+        sources = json.loads(content)
+    except ValueError:
+        sources = None
+    if isinstance(sources, list) and all(isinstance(s, dict) for s in sources):
+        findings = []
+        for source in sources[:50]:
+            text = source.get("text") or source.get("snippet") or source.get("description") or ""
+            sentences = re.split(r"(?<=[.!?])\s+", str(text).strip())
+            if text:
+                findings.append({"url": source.get("url"), "finding": " ".join(sentences[:3])[:2000]})
+        return success(findings=findings, method="extractive")
     sentences = re.split(r"(?<=[.!?])\s+", content.strip())
     return success(summary=" ".join(sentences[:3]), method="extractive_first_three_sentences")
 

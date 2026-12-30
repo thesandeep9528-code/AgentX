@@ -8,9 +8,52 @@ from urllib.parse import urlsplit
 from monitoring.event_manager import redact
 from .llm_client import LLMClient, LLMError
 from jsonschema import Draft202012Validator
+from services.research_storage import compact_steps
 
 REPORTS = Path(__file__).resolve().parents[1] / "generated_reports"
 EXTENSIONS = {".pdf", ".xlsx", ".txt"}
+
+
+def render_research_report(report, excel=False):
+    """Render only collected source references and their recorded evidence."""
+    sources = report["sources"]
+    if excel:
+        rows = [["Source URL", "Title", "Author", "Published", "Extracted", "Claim", "Status", "Evidence"]]
+        for source in sources:
+            url = source.get("url")
+            matches = [(claim, ref) for claim in report["claims"]
+                       for key in ("supporting", "contradicting", "partial")
+                       for ref in claim[key] if ref["url"] == url]
+            for claim, ref in matches or [(None, {})]:
+                rows.append([url, source.get("title"), source.get("author"), source.get("published_at"),
+                             bool(source.get("extracted")), claim["claim"] if claim else None,
+                             claim["status"] if claim else "Not verified", ref.get("quote")])
+        return rows
+    lines = ["Research objective", report["objective"], "", "Executive summary",
+             report["executive_summary"], "", "Key findings and detailed analysis"]
+    for claim in report["claims"]:
+        refs = claim["supporting"] + claim["contradicting"] + claim["partial"]
+        lines.append(f"{claim['status']}: {claim['claim']}")
+        lines.extend(f"  {ref['url']} — {ref['quote']}" for ref in refs)
+    lines.extend(["", "Source comparison and references"])
+    for source in sources:
+        lines.append(f"{source.get('title') or 'Untitled'} | {source.get('url')} | "
+                     f"{source.get('published_at') or 'Date unknown'}")
+    lines.extend(["", "Conflicting information"])
+    lines.extend(c["claim"] for c in report["conflicts"])
+    if not report["conflicts"]:
+        lines.append("No conflicts detected by the limited textual checks.")
+    footer = ["", "Research limitations", *report["limitations"], "", "Conclusion", report["conclusion"]]
+    # Keep the limitations and whole citation lines when a report reaches the PDF tool's limit.
+    budget = 100_000 - len("\n".join(footer)) - 80
+    body, size = [], 0
+    for line in lines:
+        if size + len(line) + 1 > budget:
+            body.append("Additional material omitted due to report size.")
+            break
+        body.append(line)
+        size += len(line) + 1
+    return "\n".join(body + footer)
 
 
 def verified_report(path):
@@ -158,7 +201,15 @@ def process_result(instruction, result, llm=None):
                 sources[url] = {"url": url, "title": str(item.get("title") or url)}
     status = result.get("status", "failed")
     response = result.get("summary") or result.get("error") or f"Task status: {status}."
-    if status == "completed":
+    research_report = result.get("research_report")
+    if status == "completed" and research_report:
+        response = research_report["executive_summary"] + "\n\n"
+        response += "\n".join(f"{c['claim']} [{c['supporting'][0]['url']}]"
+                               for c in research_report["claims"] if c["status"] == "Supported")
+        if research_report["conflicts"]:
+            response += "\nConflicting evidence: " + "; ".join(c["claim"] for c in research_report["conflicts"])
+        response += "\nLimitations: " + " ".join(research_report["limitations"])
+    elif status == "completed":
         evidence = [{"tool": s.get("tool_name"), "server": s.get("server_name"),
                      "status": s.get("execution_status"), "output": s.get("output_result"),
                      "error": s.get("error_message")} for s in steps]
@@ -179,4 +230,5 @@ def process_result(instruction, result, llm=None):
     validation = validate_evidence(instruction, result.get("steps", [])) if steps else {"issues": [], "sources": [], "verified_formats": []}
     return {"response": redact(response, bounded=False), "sources": redact(list(sources.values()), bounded=False),
             "deliverables": list(deliverables.values()), "questions": result.get("questions", []),
-            "steps": steps, "validation": validation}
+            "steps": list(compact_steps({str(i): step for i, step in enumerate(steps)}).values()),
+            "validation": validation, "research_report": research_report}

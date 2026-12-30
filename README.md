@@ -202,3 +202,51 @@ python -m unittest discover -s tests -v
 
 The tests use scripted model responses and local MCP sessions. Live model and
 external provider calls require the corresponding credentials.
+
+## Phase 8 research and source intelligence
+
+The planner decomposes research objectives into queries and selects discovered MCP
+tools. Brave Search supplies real search results when `WEB_SEARCH_API_KEY` is
+configured. `web_search` accepts a query string or a JSON array of up to five
+queries. The HTTPS extractor preserves available page metadata and restricts
+requests to public addresses, bounded downloads and redirects.
+
+The executor passes actual search and extraction results to
+`services/research_engine.py`. It deduplicates URLs, groups similar content,
+assesses observable source properties and matches claims against extracted text.
+Research context and gaps feed the Phase 7 evaluator and replanner. Requested
+research PDFs and Excel workbooks are rendered from collected evidence and
+written through the document MCP server. Research events appear in the activity
+timeline. Task-scoped metadata and verification results are stored in SQLite.
+Extracted text is archived by content hash under the ignored
+`database/research_sources/` directory, with short excerpts and references in
+execution records.
+
+### Research limitations
+
+Text matching establishes what a source says, not whether it is true. Search
+snippets remain unverified until extraction. Domain reputation is unknown unless
+independently established, and similar pages may share an original report.
+Different URLs alone do not establish independent corroboration. Contradiction
+detection uses limited textual and numeric comparisons and can miss paraphrases.
+Dates and authors may be absent or inaccurate. Review important claims against
+primary sources. The local archive may contain sensitive page content.
+
+Run the offline tests with
+
+```powershell
+python -m unittest discover -s tests -p test_phase8.py -v
+python -m unittest discover -s tests -v
+```
+
+To opt into live public-page and Brave tests
+
+```powershell
+$env:AGENTX_LIVE_RESEARCH = "1"
+python -m unittest discover -s tests -p test_phase8.py -k live -v
+Remove-Item Env:AGENTX_LIVE_RESEARCH
+```
+
+Live search requires a Brave key and may consume provider quota. Live webpage
+tests require outbound HTTPS access. Offline provider fixtures exercise the MCP
+execution path without claiming to be real web evidence.

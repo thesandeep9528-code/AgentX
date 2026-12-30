@@ -166,6 +166,14 @@ Only reference fields described or implied by tool descriptions. Steps with the
 same dependency depth are parallel when there is more than one, otherwise
 sequential. Provide concise descriptions, without private reasoning."""
 
+SYSTEM_PROMPT += """
+For research, break the objective into specific questions and search queries.
+Use actual search results to select relevant pages for extraction. Treat snippets
+as unverified. Use the research context and evaluation to seek missing evidence
+or resolve conflicts, avoiding repeated queries. For research PDF/Excel reports,
+depend on extracted evidence before requesting document generation. Report
+unresolved questions and limitations honestly."""
+
 
 class Planner:
     def __init__(self, registry: ToolRegistry, llm=None, max_steps: int | None = None):

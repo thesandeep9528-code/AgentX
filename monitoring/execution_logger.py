@@ -83,13 +83,14 @@ class ExecutionLogger:
                             (status, finished, redact(error, bounded=False), redact(summary, bounded=False), duration, task_id))
 
     def step(self, state):
+        from services.research_storage import compact_output
         with self.db:
             self.db.execute("""INSERT OR REPLACE INTO steps
                 (task_id, step_id, tool_name, server_name, input_arguments, output_result,
                  execution_status, start_time, completion_time, execution_duration, error_message, depends_on)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (state["task_id"], state["step_id"], state["tool_name"], state["server_name"],
-                 encode(state["input_arguments"]), encode(state["output_result"]),
+                 encode(state["input_arguments"]), encode(compact_output(state["output_result"])),
                  state["execution_status"], state["start_time"], state["completion_time"],
                  state["execution_duration"], redact(state["error_message"], bounded=False),
                  encode(state.get("depends_on", []))))
@@ -102,10 +103,11 @@ class ExecutionLogger:
                  state["server_name"], attempt, encode(state["input_arguments"]), utc_now()))
 
     def invocation_finish(self, invocation_id, status, output, duration, error):
+        from services.research_storage import compact_output
         with self.db:
             self.db.execute("""UPDATE invocations SET output_result=?, execution_status=?,
                 completion_time=?, execution_duration=?, error_message=? WHERE invocation_id=?""",
-                (encode(output), status, utc_now(), duration, redact(error, bounded=False), invocation_id))
+                (encode(compact_output(output)), status, utc_now(), duration, redact(error, bounded=False), invocation_id))
 
     def record_event(self, event):
         with self.db:

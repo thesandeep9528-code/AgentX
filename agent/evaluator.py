@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from monitoring.event_manager import redact
 from .result_processor import validate_evidence
+from services.research_storage import compact_history
 
 
 class Evaluation(BaseModel):
@@ -47,10 +48,13 @@ class EvaluationError(RuntimeError):
     pass
 
 
-async def evaluate_task(objective, history, registry, llm, previous_context=None):
+async def evaluate_task(objective, history, registry, llm, previous_context=None, research_context=None):
     checks = validate_evidence(objective, history, registry)
-    payload = json.dumps(redact({"objective": objective, "history": history, "checks": checks,
-                                 "previous_context": previous_context}, bounded=False),
+    if research_context and not research_context["has_extracted_evidence"]:
+        checks["issues"].append({"code": "unextracted_research", "blocking": True,
+                                 "message": "No source webpage has been extracted.", "step_id": None})
+    payload = json.dumps(redact({"objective": objective, "history": compact_history(history) if isinstance(history, list) else history, "checks": checks,
+                                 "previous_context": previous_context, "research": research_context}, bounded=False),
                          ensure_ascii=False, default=str)
     if len(payload) > 80000:
         payload = json.dumps({"evidence_excerpt": payload[:80000], "truncated": True,

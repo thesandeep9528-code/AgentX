@@ -88,7 +88,8 @@ class Phase7Tests(unittest.IsolatedAsyncioTestCase):
         async def handler(name, args):
             if name == "web_search":
                 return response({"ok": False, "error": {"code": "fetch_error", "message": "Network failure"}})
-            return response({"ok": True, "text": args["query"]})
+            return response({"ok": True, "url": "https://example.org/source",
+                             "text": "The source provides information for this research task."})
         # Session fixtures exercise correction decisions without external providers.
         session = FakeSession(handler)
         llm = ScriptedLLM([

@@ -74,7 +74,7 @@ def show_timeline(task_id):
                "issue.detected", "correction.started", "correction.plan_generated",
                "alternative.selected", "execution.resumed", "iterations.exhausted"}
     for event in events:
-        if event["event_type"] in visible:
+        if event["event_type"] in visible or event["event_type"].startswith("research."):
             label = f"{event['timestamp']} · {event['event_type']}"
             if event.get("tool_name"):
                 label += f" · {event.get('server_name')} / {event['tool_name']}"

@@ -21,6 +21,8 @@ from .approval import is_retry_safe, requires_approval
 from .evaluator import EvaluationError, evaluate_task
 from .self_corrector import SelfCorrector
 from .task_memory import TaskMemory
+from services.research_engine import ResearchEngine
+from services.research_storage import compact_history, compact_steps
 
 
 class ExecutionError(RuntimeError):
@@ -105,6 +107,7 @@ class ExecutionEngine:
         self.settings = settings or load_settings()
         self.approval_handler = approval_handler
         self.attempted = {}
+        self.research = None
 
     def seed_prior(self, steps):
         for sid, step in steps.items():
@@ -128,6 +131,12 @@ class ExecutionEngine:
         self.events.emit("step.started", task_id, step_id=step_id)
         try:
             arguments = resolve_arguments(step["arguments"], outputs)
+            if self.research and self.research.expected and step["server_name"] == "AgentX Documents" and step["tool_name"] in ("create_pdf", "create_excel"):
+                try:
+                    rendered = self.research.deliverable(step["tool_name"])
+                except ValueError as exc:
+                    raise ExecutionError(str(exc)) from None
+                arguments = {**arguments, "data" if step["tool_name"] == "create_excel" else "content": rendered}
             schema = dict(self.registry.get(step["server_name"], step["tool_name"]).input_schema)
             schema.setdefault("additionalProperties", False)
             if not Draft202012Validator(schema).is_valid(arguments):
@@ -157,6 +166,9 @@ class ExecutionEngine:
                 self.events.emit("tool.started", task_id, step_id=step_id,
                                  tool_name=step["tool_name"], server_name=step["server_name"],
                                  status="running", input_summary=arguments, attempt=attempt)
+                research_call = self.research and step["server_name"] == "AgentX Research" and step["tool_name"] in ("web_search", "extract_webpage")
+                if research_call:
+                    self.research.invocation_started(step["tool_name"], arguments, step_id)
                 call_started = time.monotonic()
                 payload = None
                 error = None
@@ -190,6 +202,8 @@ class ExecutionEngine:
                     except Exception:
                         self.events.server_connection_lost(step["server_name"])
                 duration = time.monotonic() - call_started
+                if research_call:
+                    self.research.observe(step["tool_name"], arguments, payload, step_id, error)
                 self.logger.invocation_finish(invocation_id, "failed" if error else "completed",
                                               payload, duration, error)
                 if error:
@@ -229,6 +243,9 @@ class ExecutionEngine:
         plan = validate_plan(raw, self.registry, self.settings.max_plan_steps, plan["task_id"], prior_steps)
         if plan["status"] != "ready":
             return {}
+        if self.research and any(s["server_name"] == "AgentX Research" and
+                                 s["tool_name"] in ("web_search", "extract_webpage") for s in plan["steps"]):
+            self.research.expected = True
         states = {}
         outputs = {sid: step["output_result"] for sid, step in prior_steps.items()}
         for step in plan["steps"]:
@@ -331,6 +348,8 @@ async def run_instruction(instruction, registry, sessions, logger, events=None, 
     logger.task_start(task_id, instruction)
     events.emit("task.started", task_id, status="running", objective=instruction)
     memory = TaskMemory(logger, task_id)
+    engine.research = ResearchEngine(instruction, task_id, memory, events)
+    engine.research.expected = bool(re.search(r"\b(research|investigate|sources|web search|fact.check)\b", instruction, re.I))
     memory.record("objective", {"instruction": instruction})
     corrector = SelfCorrector(registry)
     history, prior_steps = [], {}
@@ -349,9 +368,9 @@ async def run_instruction(instruction, registry, sessions, logger, events=None, 
         offset = max((int(m.group(1)) for sid in prior_steps
                       if (m := re.match(r"i(\d+)_", sid))), default=0)
         for iteration in range(1, settings.max_execution_iterations + 1):
-            context = {"original_instruction": instruction, "history": history,
+            context = {"original_instruction": instruction, "history": compact_history(history),
                        "previous_context": initial_context, "available_prior_steps": prior_steps,
-                       "correction": feedback} if history or initial_context or feedback else None
+                       "correction": feedback, "research": engine.research.context() if engine.research.expected else None} if history or initial_context or feedback else None
             events.emit("planning.started", task_id, status="planning")
             try:
                 plan = await asyncio.to_thread(planner.plan, instruction, context)
@@ -392,12 +411,13 @@ async def run_instruction(instruction, registry, sessions, logger, events=None, 
             if iteration > 1 or prior_steps:
                 events.emit("execution.resumed", task_id, status="running")
             states = await engine.execute_steps(plan, prior_steps)
-            memory.record("steps", {"iteration": iteration, "steps": states})
+            memory.record("steps", {"iteration": iteration, "steps": compact_steps(states)})
             history.append({"iteration": iteration, "steps": states})
             prior_steps.update({sid: state for sid, state in states.items()
                                 if state["execution_status"] == "completed"})
             events.emit("evaluation.started", task_id, status="evaluating")
-            evaluation, checks = await evaluate_task(instruction, history, registry, planner.llm, initial_context)
+            evaluation, checks = await evaluate_task(instruction, history, registry, planner.llm, initial_context,
+                engine.research.context() if engine.research.expected else None)
             memory.record("evaluation", {"iteration": iteration, "evaluation": evaluation.model_dump(), "checks": checks})
             events.emit("evaluation.completed", task_id, status=evaluation.quality_status,
                         output_summary=evaluation.model_dump())
@@ -434,6 +454,8 @@ async def run_instruction(instruction, registry, sessions, logger, events=None, 
         events.emit("task.completed", task_id, status="failed")
         raise
     logger.task_finish(task_id, status, response.get("error"), response.get("summary"))
+    if engine.research.started:
+        response["research_report"] = engine.research.finish()
     memory.record("final", {"status": status, "summary": response.get("summary"), "error": response.get("error")})
     events.emit("task.completed", task_id, status=status, output_summary=response.get("summary"),
                 error_message=response.get("error"))

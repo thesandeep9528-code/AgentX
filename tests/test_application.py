@@ -69,9 +69,11 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
                     "url": {"$from_step": "a", "path": "/results/0/url"}}, ["a"])]),
             "pdf": ready([
                 step("a", "web_search", "AgentX Research", {"query": "test topic"}),
+                step("extract", "extract_webpage", "AgentX Research", {
+                    "url": {"$from_step": "a", "path": "/results/0/url"}}, ["a"]),
                 step("b", "create_pdf", "AgentX Documents", {
-                    "content": {"$from_step": "a", "path": "/results", "format": "json"},
-                    "filename": names[0]}, ["a"])]),
+                    "content": {"$from_step": "extract", "path": "/text"},
+                    "filename": names[0]}, ["extract"])]),
             "excel": ready([step("a", "create_excel", "AgentX Documents", {
                 "data": [["Name", "Value"], ["A", 42]], "filename": names[1]})]),
             "parallel": ready([
@@ -88,7 +90,8 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
             async def call_tool(self, name, arguments):
                 if name == "web_search":
                     return result({"ok": True, "results": [{"title": "Fixture", "url": "https://example.org/"}]})
-                return result({"ok": True, "url": arguments["url"], "text": "Fixture page"})
+                return result({"ok": True, "url": arguments["url"],
+                               "text": "This fixture provides a complete source sentence for testing."})
 
         async with connected_servers() as connections:
             self.assertFalse(connections.errors)
