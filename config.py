@@ -15,6 +15,9 @@ class Settings:
     amadeus_client_secret: str | None = field(default=None, repr=False)
     model_name: str = "gpt-4.1-mini"
     max_plan_steps: int = 12
+    max_execution_iterations: int = 3
+    tool_timeout_seconds: int = 60
+    max_tool_retries: int = 2
 
     def credential_status(self) -> dict[str, bool]:
         """Return presence only, without exposing credential values."""
@@ -33,6 +36,13 @@ def load_settings() -> Settings:
     def optional_value(name: str) -> str | None:
         return os.getenv(name, "").strip() or None
 
+    def bounded_int(name: str, default: int, minimum: int, maximum: int) -> int:
+        try:
+            value = int(os.getenv(name, str(default)))
+            return value if minimum <= value <= maximum else default
+        except ValueError:
+            return default
+
     try:
         max_plan_steps = int(os.getenv("AGENTX_MAX_PLAN_STEPS", "12"))
         if not 1 <= max_plan_steps <= 100:
@@ -47,4 +57,7 @@ def load_settings() -> Settings:
         amadeus_client_secret=optional_value("AMADEUS_CLIENT_SECRET"),
         model_name=optional_value("MODEL_NAME") or "gpt-4.1-mini",
         max_plan_steps=max_plan_steps,
+        max_execution_iterations=bounded_int("AGENTX_MAX_EXECUTION_ITERATIONS", 3, 1, 20),
+        tool_timeout_seconds=bounded_int("AGENTX_TOOL_TIMEOUT_SECONDS", 60, 1, 3600),
+        max_tool_retries=bounded_int("AGENTX_MAX_TOOL_RETRIES", 2, 0, 5),
     )

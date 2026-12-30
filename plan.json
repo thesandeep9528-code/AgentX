@@ -1,0 +1,19 @@
+{
+  "task_id": "2b0bf79a-89cc-4d80-9c86-35e7f1eddbbd",
+  "status": "ready",
+  "objective": "Calculate the total of 1200, 2500 and 800.",
+  "steps": [
+    {
+      "step_id": "s1",
+      "description": "Calculate the requested sum",
+      "tool_name": "calculate",
+      "server_name": "AgentX Utilities",
+      "arguments": {
+        "expression": "1200 + 2500 + 800"
+      },
+      "depends_on": [],
+      "execution_type": "sequential"
+    }
+  ],
+  "questions": []
+}

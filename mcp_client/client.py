@@ -1,4 +1,4 @@
-"""MCP stdio discovery helpers. Tool execution is intentionally out of scope."""
+"""MCP stdio session and discovery helpers."""
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -6,7 +6,7 @@ from mcp.client.stdio import stdio_client
 from .tool_registry import ToolInfo
 
 
-async def discover_session(stack, parameters: StdioServerParameters) -> tuple[str, list[ToolInfo]]:
+async def connect_session(stack, parameters: StdioServerParameters):
     read, write = await stack.enter_async_context(stdio_client(parameters))
     session = await stack.enter_async_context(ClientSession(read, write))
     initialized = await session.initialize()
@@ -24,4 +24,9 @@ async def discover_session(stack, parameters: StdioServerParameters) -> tuple[st
         if cursor in seen_cursors:
             raise ValueError("Repeated MCP pagination cursor.")
         seen_cursors.add(cursor)
-    return server_name, tools
+    return server_name, tools, session
+
+
+async def discover_session(stack, parameters: StdioServerParameters) -> tuple[str, list[ToolInfo]]:
+    name, tools, _ = await connect_session(stack, parameters)
+    return name, tools
