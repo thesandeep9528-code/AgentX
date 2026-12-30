@@ -1,0 +1,195 @@
+"""Generate and validate declarative MCP plans without executing tools."""
+
+import argparse
+import asyncio
+import json
+import re
+import uuid
+from typing import Any, Literal
+
+from jsonschema import Draft202012Validator, validators
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from config import load_settings
+from mcp_client.server_manager import discover_tools
+from mcp_client.tool_registry import ToolRegistry
+from .llm_client import LLMClient, LLMError
+
+
+class Step(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    step_id: str = Field(min_length=1, pattern=r"^[A-Za-z][A-Za-z0-9_-]*$")
+    description: str = Field(min_length=1)
+    tool_name: str = Field(min_length=1)
+    server_name: str = Field(min_length=1)
+    arguments: dict[str, Any]
+    depends_on: list[str]
+    execution_type: Literal["sequential", "parallel"]
+
+
+class DraftPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    status: Literal["ready", "clarification"]
+    objective: str = Field(min_length=1)
+    steps: list[Step]
+    questions: list[str]
+
+
+def is_reference(value):
+    return isinstance(value, dict) and "$from_step" in value
+
+
+def check_references(value, dependencies):
+    if is_reference(value):
+        if (set(value) - {"$from_step", "path", "format", "fields"}
+                or not isinstance(value["$from_step"], str)
+                or value["$from_step"] not in dependencies
+                or not isinstance(value.get("path"), str)
+                or not value["path"].startswith("/")
+                or re.search(r"~(?![01])", value["path"])
+                or value.get("format") not in (None, "json", "rows")):
+            raise ValueError("Invalid step result reference.")
+        if value.get("format") == "rows":
+            fields = value.get("fields")
+            if not isinstance(fields, list) or not fields or any(
+                not isinstance(field, str) or not field for field in fields
+            ) or len(set(fields)) != len(fields):
+                raise ValueError("Row references require distinct field names.")
+        elif "fields" in value:
+            raise ValueError("Fields are only valid for row references.")
+    elif isinstance(value, dict):
+        for item in value.values():
+            check_references(item, dependencies)
+    elif isinstance(value, list):
+        for item in value:
+            check_references(item, dependencies)
+
+
+def reference_aware(keyword):
+    def validate(validator, rule, instance, schema):
+        if is_reference(instance):
+            # Result types can only be fully checked once a future executor resolves them.
+            if instance.get("format") in ("json", "rows") and keyword == "type":
+                sample = "" if instance["format"] == "json" else []
+                yield from Draft202012Validator.VALIDATORS[keyword](validator, rule, sample, schema)
+            return
+        yield from Draft202012Validator.VALIDATORS[keyword](validator, rule, instance, schema)
+    return validate
+
+
+ReferenceValidator = validators.extend(Draft202012Validator, {
+    name: reference_aware(name) for name in Draft202012Validator.VALIDATORS
+})
+
+
+def validate_plan(raw: dict, registry: ToolRegistry, max_steps: int, task_id: str) -> dict:
+    try:
+        plan = DraftPlan.model_validate(raw)
+    except ValidationError:
+        raise ValueError("Invalid plan structure.") from None
+    if len(plan.steps) > max_steps:
+        raise ValueError("Plan exceeds the maximum step limit.")
+    if plan.status == "clarification":
+        if plan.steps or not plan.questions or any(not q.strip() for q in plan.questions):
+            raise ValueError("Clarification requires questions and no steps.")
+    elif not plan.steps or plan.questions:
+        raise ValueError("A ready plan requires steps and no questions.")
+
+    ids = [step.step_id for step in plan.steps]
+    if len(ids) != len(set(ids)):
+        raise ValueError("Duplicate step IDs.")
+    for step in plan.steps:
+        if len(set(step.depends_on)) != len(step.depends_on) or any(
+            dep not in ids or dep == step.step_id for dep in step.depends_on
+        ):
+            raise ValueError("Invalid step dependency.")
+        tool = registry.get(step.server_name, step.tool_name)
+        if is_reference(step.arguments):
+            raise ValueError("Arguments must be an object, not a result reference.")
+        check_references(step.arguments, step.depends_on)
+        schema = dict(tool.input_schema)
+        schema.setdefault("additionalProperties", False)
+        if not ReferenceValidator(schema).is_valid(step.arguments):
+            raise ValueError(f"Invalid arguments for step {step.step_id}.")
+
+    # Compute dependency levels and reject cycles. A level with multiple steps
+    # marks those steps as eligible for parallel execution in a future phase.
+    levels = {}
+    pending = {step.step_id: step for step in plan.steps}
+    while pending:
+        ready = [step for step in pending.values() if all(dep in levels for dep in step.depends_on)]
+        if not ready:
+            raise ValueError("Cyclic step dependencies.")
+        for step in ready:
+            levels[step.step_id] = 1 + max((levels[d] for d in step.depends_on), default=-1)
+        for step in ready:
+            del pending[step.step_id]
+    counts = {}
+    for level in levels.values():
+        counts[level] = counts.get(level, 0) + 1
+    for step in plan.steps:
+        expected = "parallel" if counts[levels[step.step_id]] > 1 else "sequential"
+        if step.execution_type != expected:
+            raise ValueError(f"Invalid execution type for step {step.step_id}.")
+    return {"task_id": task_id, **plan.model_dump()}
+
+
+SYSTEM_PROMPT = """You are the AgentX planning component. Return a JSON object with
+status (ready or clarification), objective, steps, and questions. Each step has
+step_id, description, tool_name, server_name, arguments (object), depends_on
+(list of step IDs), and execution_type (sequential or parallel).
+Use only tools and input schemas in the supplied registry. Do not execute tools.
+Choose the smallest useful plan. Ask concise clarification questions when required
+information is missing, including origin, destination and date for flight searches
+when unspecified. For clarification return no steps. Never invent search results,
+prices, tool capabilities, or user preferences. Convert unambiguous known cities to
+IATA codes when a tool requires them. For a dependent input, use an object
+{"$from_step":"s1","path":"/results","format":"json"} referring to a declared
+direct dependency and a JSON pointer into its structured result. Omit format to
+pass the value unchanged. Use format json to serialize a result into a string.
+For an array of result objects that must become spreadsheet rows, use
+{"$from_step":"s1","path":"/results","format":"rows","fields":["title","url","description"]}.
+This declares a header row followed by values of the named fields in order.
+Only reference fields described or implied by tool descriptions. Steps with the
+same dependency depth are parallel when there is more than one, otherwise
+sequential. Provide concise descriptions, without private reasoning."""
+
+
+class Planner:
+    def __init__(self, registry: ToolRegistry, llm=None, max_steps: int | None = None):
+        settings = load_settings()
+        self.registry = registry
+        self.llm = llm or LLMClient(settings)
+        self.max_steps = settings.max_plan_steps if max_steps is None else max_steps
+        if not 1 <= self.max_steps <= 100:
+            raise ValueError("Maximum steps must be between 1 and 100.")
+
+    def plan(self, instruction: str) -> dict:
+        if not instruction.strip() or len(instruction) > 20_000:
+            raise ValueError("Instruction must contain 1–20,000 characters.")
+        payload = json.dumps({"instruction": instruction, "max_steps": self.max_steps,
+                              "available_tools": self.registry.list_tools()})
+        raw = self.llm.complete_json(SYSTEM_PROMPT, payload)
+        return validate_plan(raw, self.registry, self.max_steps, str(uuid.uuid4()))
+
+
+async def plan_instruction(instruction: str) -> dict:
+    discovery = await discover_tools()
+    if discovery.errors:
+        raise ValueError("MCP discovery failed for: " + ", ".join(discovery.errors))
+    return Planner(discovery.registry).plan(instruction)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Generate an AgentX plan without executing tools.")
+    parser.add_argument("instruction")
+    args = parser.parse_args()
+    try:
+        print(json.dumps(asyncio.run(plan_instruction(args.instruction)), indent=2))
+    except (ValueError, LLMError) as exc:
+        print(json.dumps({"status": "error", "message": str(exc)}))
+        raise SystemExit(1) from None
+
+
+if __name__ == "__main__":
+    main()
