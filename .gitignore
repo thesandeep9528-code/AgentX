@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.tmp
+*.temp
+*.log
+generated_reports/*
+!generated_reports/.gitkeep
