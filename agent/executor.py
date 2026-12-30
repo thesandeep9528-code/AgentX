@@ -15,7 +15,7 @@ from typing import Literal
 from config import load_settings
 from mcp_client.server_manager import connected_servers
 from monitoring.event_manager import EventManager, utc_now
-from monitoring.execution_logger import ExecutionLogger
+from monitoring.execution_logger import safe_logger
 from .llm_client import LLMError
 from .planner import Planner, is_reference, validate_plan
 
@@ -91,13 +91,19 @@ class ExecutionEngine:
     def __init__(self, registry, sessions, logger, events=None, settings=None):
         self.registry = registry
         self.sessions = sessions
-        self.logger = logger
+        self.logger = safe_logger(logger)
         self.events = events or EventManager()
+        self.events.attach_logger(self.logger)
         self.settings = settings or load_settings()
 
     def update(self, state, status, **changes):
         state.update(changes, execution_status=status)
         self.logger.step(state)
+        self.events.emit("step.status", state["task_id"], step_id=state["step_id"],
+            tool_name=state["tool_name"], server_name=state["server_name"], status=status,
+            depends_on=state.get("depends_on", []), input_summary=state["input_arguments"],
+            output_summary=state["output_result"], duration=state["execution_duration"],
+            error_message=state["error_message"])
 
     async def run_step(self, step, state, outputs):
         task_id, step_id = state["task_id"], state["step_id"]
@@ -118,7 +124,8 @@ class ExecutionEngine:
                 invocation_id = str(uuid.uuid4())
                 self.logger.invocation_start(invocation_id, state, attempt)
                 self.events.emit("tool.started", task_id, step_id=step_id,
-                                 tool_name=step["tool_name"], attempt=attempt)
+                                 tool_name=step["tool_name"], server_name=step["server_name"],
+                                 status="running", input_summary=arguments, attempt=attempt)
                 call_started = time.monotonic()
                 payload = None
                 error = None
@@ -142,20 +149,28 @@ class ExecutionEngine:
                     raise
                 except Exception:
                     error = "MCP connection failed. The tool outcome may be unknown."
+                    try:
+                        await asyncio.wait_for(session.send_ping(), timeout=2)
+                    except Exception:
+                        self.events.server_connection_lost(step["server_name"])
                 duration = time.monotonic() - call_started
                 self.logger.invocation_finish(invocation_id, "failed" if error else "completed",
                                               payload, duration, error)
                 if error:
-                    self.events.emit("tool.failed", task_id, step_id=step_id, attempt=attempt, error=error)
+                    self.events.emit("tool.failed", task_id, step_id=step_id, attempt=attempt,
+                        status="failed", duration=duration, output_summary=payload, error_message=error)
                     if retry:
                         self.update(state, "retrying", output_result=payload, error_message=error)
-                        self.events.emit("retry.started", task_id, step_id=step_id, attempt=attempt + 1)
+                        self.events.emit("retry.started", task_id, step_id=step_id,
+                                         status="retrying", attempt=attempt + 1)
                         await asyncio.sleep(min(2 ** (attempt - 1), 8))
                         self.update(state, "running", error_message=None)
                         continue
                     state["output_result"] = payload
                     raise ExecutionError(error)
-                self.events.emit("tool.completed", task_id, step_id=step_id, attempt=attempt)
+                self.events.emit("tool.completed", task_id, step_id=step_id, attempt=attempt,
+                                 status="completed", duration=duration, output_summary=payload)
+                self.events.server_interaction(step["server_name"])
                 outputs[step_id] = payload
                 self.update(state, "completed", output_result=payload, error_message=None,
                             completion_time=utc_now(), execution_duration=time.monotonic() - started)
@@ -184,9 +199,9 @@ class ExecutionEngine:
                      "tool_name": step["tool_name"], "server_name": step["server_name"],
                      "input_arguments": step["arguments"], "output_result": None,
                      "execution_status": "pending", "start_time": None, "completion_time": None,
-                     "execution_duration": None, "error_message": None}
+                     "execution_duration": None, "error_message": None, "depends_on": step["depends_on"]}
             states[step["step_id"]] = state
-            self.logger.step(state)
+            self.update(state, "pending")
         pending = {step["step_id"]: step for step in plan["steps"]}
         running = set()
         try:
@@ -221,14 +236,16 @@ class ExecutionEngine:
     async def execute_plan(self, plan):
         task_id = plan["task_id"]
         self.logger.task_start(task_id, plan["objective"])
-        self.events.emit("task.started", task_id)
+        self.events.emit("task.started", task_id, status="running", objective=plan["objective"])
         try:
             states = await self.execute_steps(plan)
             if plan["status"] == "clarification":
                 result = {"status": "clarification", "questions": plan["questions"], "steps": {}}
             else:
                 status = "completed" if all(s["execution_status"] == "completed" for s in states.values()) else "failed"
-                result = {"status": status, "steps": states}
+                count = sum(s["execution_status"] == "completed" for s in states.values())
+                result = {"status": status, "steps": states,
+                          "summary": f"{count} of {len(states)} steps completed."}
             return {"task_id": task_id, **result}
         except BaseException:
             self.logger.task_finish(task_id, "failed", "Execution aborted.")
@@ -236,7 +253,7 @@ class ExecutionEngine:
             raise
         finally:
             if "result" in locals():
-                self.logger.task_finish(task_id, result["status"])
+                self.logger.task_finish(task_id, result["status"], summary=result.get("summary"))
                 self.events.emit("task.completed", task_id, status=result["status"])
 
 
@@ -286,8 +303,10 @@ async def run_instruction(instruction, registry, sessions, logger, events=None, 
     events = events or EventManager()
     engine = ExecutionEngine(registry, sessions, logger, events, settings)
     task_id = str(uuid.uuid4())
+    logger = safe_logger(logger)
+    events.attach_logger(logger)
     logger.task_start(task_id, instruction)
-    events.emit("task.started", task_id)
+    events.emit("task.started", task_id, status="running", objective=instruction)
     history = []
     status = "failed"
     response = {}
@@ -340,13 +359,17 @@ async def run_instruction(instruction, registry, sessions, logger, events=None, 
         logger.task_finish(task_id, "failed", "Execution aborted.")
         events.emit("task.completed", task_id, status="failed")
         raise
-    logger.task_finish(task_id, status, response.get("error"))
-    events.emit("task.completed", task_id, status=status)
+    logger.task_finish(task_id, status, response.get("error"), response.get("summary"))
+    events.emit("task.completed", task_id, status=status, output_summary=response.get("summary"),
+                error_message=response.get("error"))
     return {"task_id": task_id, "status": status, **response}
 
 
 async def execute_saved_plan(plan, logger, events=None):
-    async with connected_servers() as connections:
+    logger = safe_logger(logger)
+    events = events or EventManager()
+    events.attach_logger(logger)
+    async with connected_servers(events=events) as connections:
         if connections.errors:
             raise ExecutionError("MCP discovery failed for: " + ", ".join(connections.errors))
         engine = ExecutionEngine(connections.registry, connections.sessions, logger, events)
@@ -354,7 +377,10 @@ async def execute_saved_plan(plan, logger, events=None):
 
 
 async def execute_instruction(instruction, logger, events=None):
-    async with connected_servers() as connections:
+    logger = safe_logger(logger)
+    events = events or EventManager()
+    events.attach_logger(logger)
+    async with connected_servers(events=events) as connections:
         if connections.errors:
             raise ExecutionError("MCP discovery failed for: " + ", ".join(connections.errors))
         return await run_instruction(instruction, connections.registry, connections.sessions, logger, events)
@@ -366,7 +392,7 @@ def main():
     group.add_argument("--instruction")
     group.add_argument("--plan-file", type=Path)
     args = parser.parse_args()
-    logger = ExecutionLogger()
+    logger = safe_logger()
     try:
         if args.plan_file:
             plan = json.loads(args.plan_file.read_text(encoding="utf-8"))

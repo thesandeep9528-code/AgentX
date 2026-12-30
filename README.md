@@ -104,3 +104,35 @@ The defaults are `AGENTX_MAX_EXECUTION_ITERATIONS=3`, `AGENTX_TOOL_TIMEOUT_SECON
 SQLite records are stored in `database/agentx_execution.sqlite3`. They include actual invocation inputs and outputs and may contain sensitive information. The database is excluded from Git. In-process consumers can subscribe to structured events through `EventManager.subscribe()`. Slow subscribers can detect dropped events using sequence numbers.
 
 Live provider and OpenAI tests require credentials. Automated execution tests use real MCP sessions for local tools and explicit fixtures for external search and flight responses.
+
+## Phase 5 monitoring
+
+Start the read-only monitor from the project root in one terminal.
+
+```powershell
+python -m streamlit run ui/monitor.py
+```
+
+Run an execution in another terminal.
+
+```powershell
+python -m agent.executor --instruction "Calculate the total of 1200, 2500 and 800."
+python -m agent.executor --plan-file plan.json
+```
+
+The instruction command requires an OpenAI key. A saved plan can run independently of OpenAI. Each saved task ID should be unique in the execution database.
+
+### Event flow
+
+1. The executor emits events around actual step transitions, MCP calls, retries and task completion.
+2. The MCP server manager reports connection attempts, discoveries, actual pings and disconnections.
+3. The event manager redacts and bounds monitoring payloads, delivers events to asynchronous subscribers, and journals them in the existing SQLite database.
+4. The Streamlit view reads the journal and execution records through a read-only connection. It reconstructs the timeline and step dependencies from recorded activity.
+
+Live updates use Streamlit's [fragment refresh](https://docs.streamlit.io/develop/api-reference/execution-flow/st.fragment) every two seconds while enabled. This is local SQLite polling across processes, so updates can lag by roughly one interval. Turning live updates off stops the timer. Closing the browser leaves the executor running, and reopening the view loads persisted history. The monitor does not launch tasks.
+
+Server connections are reported as stale when no successful interaction has been recorded for 60 seconds. A process crash can leave a task marked running in the last recorded state. History from earlier phases remains available, including legacy invocation records without timeline events.
+
+Monitoring storage failures produce a warning and disable persistence for that run while execution continues. Keep the database private. New records redact common credential fields and configured secrets, and the view also redacts legacy records. Unrecognized secrets in arbitrary text may still require manual review.
+
+Run the regression and monitoring tests with `python -m unittest discover -s tests -v`.
