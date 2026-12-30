@@ -4,7 +4,7 @@ AgentX is an Autonomous Multi-Tool AI Agent project intended to use OpenAI and t
 
 ## Development phase
 
-Phase 1 initializes the project structure and environment configuration. MCP servers, agent logic, tool calling, and the UI are reserved for future phases.
+Phase 1 initialized the project structure and environment configuration. Phase 2 adds four independent MCP servers. Agent planning, client orchestration, and the UI remain future work.
 
 ## Tech stack
 
@@ -43,3 +43,29 @@ The startup status displays whether each credential is configured without printi
 ```powershell
 python -m unittest discover -s tests
 ```
+
+## Phase 2 MCP servers
+
+Run each server from the project root in its own process. These commands use stdio, so an MCP client should launch them and communicate over stdin and stdout.
+
+```powershell
+python -m mcp_servers.research_server
+python -m mcp_servers.travel_server
+python -m mcp_servers.document_server
+python -m mcp_servers.utility_server
+```
+
+| Server | Tools |
+| --- | --- |
+| Research | `web_search`, `extract_webpage`, `summarize_sources` |
+| Travel | `search_flights`, `compare_flights`, `get_airline_details` |
+| Documents | `create_pdf`, `create_excel`, `save_report` |
+| Utilities | `calculate`, `get_current_date`, `format_data` |
+
+Set `WEB_SEARCH_API_KEY` to a [Brave Search API](https://api-dashboard.search.brave.com/documentation/services/web-search) key for web search. Webpage extraction accepts public HTTPS URLs. Summaries use the first three sentences of supplied text.
+
+Set `AMADEUS_CLIENT_ID` and `AMADEUS_CLIENT_SECRET` for [Amadeus Self-Service](https://developers.amadeus.com/) requests. Travel uses the Amadeus test endpoint, whose inventory may be limited. Search returns provider offers for one adult. Airline lookup accepts a two-character IATA code. Missing credentials produce structured errors.
+
+Reports are saved under `generated_reports/` using simple filenames. Existing files are never overwritten. Excel input is a list of rows.
+
+The test suite includes real stdio MCP sessions for all four servers, local report generation, and mocked provider responses. Live provider verification requires valid credentials.

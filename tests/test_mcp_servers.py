@@ -1,0 +1,134 @@
+"""Phase 2 unit and real stdio protocol tests."""
+
+import os
+import sys
+import tempfile
+import unittest
+import uuid
+from pathlib import Path
+from unittest.mock import patch
+
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+from openpyxl import load_workbook
+
+from config import Settings
+from mcp_servers import document_server as documents
+from mcp_servers import research_server as research
+from mcp_servers import travel_server as travel
+from mcp_servers import utility_server as utility
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class ResearchTests(unittest.TestCase):
+    @patch.object(research, "load_settings", return_value=Settings())
+    def test_missing_key(self, _):
+        self.assertEqual(research.web_search("weather")["error"]["code"], "missing_credentials")
+
+    @patch.object(research, "load_settings", return_value=Settings(web_search_api_key="test"))
+    @patch.object(research, "request_json")
+    def test_search_provider(self, request, _):
+        request.return_value = ({"web": {"results": [{"title": "Result", "url": "https://example.org"}]}}, None)
+        self.assertEqual(research.web_search("query")["results"][0]["title"], "Result")
+        request.return_value = (None, {"ok": False, "error": {"code": "http_error"}})
+        self.assertFalse(research.web_search("query")["ok"])
+
+    def test_extract_and_summary(self):
+        self.assertFalse(research.extract_webpage("http://127.0.0.1")["ok"])
+        self.assertFalse(research.extract_webpage("https://127.0.0.1")["ok"])
+        self.assertEqual(research.summarize_sources("One. Two. Three. Four.")["summary"], "One. Two. Three.")
+        self.assertFalse(research.summarize_sources(" ")["ok"])
+        parser = research.TextParser()
+        parser.feed("<p>Hello</p><script>hidden</script><p>World</p>")
+        self.assertEqual(parser.parts, ["Hello", "World"])
+
+
+class TravelTests(unittest.TestCase):
+    @patch.object(travel, "load_settings", return_value=Settings())
+    def test_missing_credentials(self, _):
+        self.assertEqual(travel.search_flights("JFK", "LHR", "2099-01-01")["error"]["code"], "missing_credentials")
+        self.assertEqual(travel.get_airline_details("BA")["error"]["code"], "missing_credentials")
+
+    def test_validation_and_comparison(self):
+        self.assertFalse(travel.search_flights("BAD!", "LHR", "2099-01-01")["ok"])
+        self.assertFalse(travel.search_flights("JFK", "LHR", "2000-01-01")["ok"])
+        self.assertFalse(travel.search_flights("JFK", "LHR", "2028-02-30")["ok"])
+        offers = [{"price": {"total": "20", "currency": "USD"}}, {"price": {"total": "10", "currency": "USD"}}]
+        self.assertEqual(travel.compare_flights(offers)["comparisons"]["USD"][0], offers[1])
+        self.assertFalse(travel.compare_flights([{"price": {"total": "NaN", "currency": "USD"}}])["ok"])
+        self.assertFalse(travel.get_airline_details("invalid")["ok"])
+
+    @patch.object(travel, "load_settings", return_value=Settings(amadeus_client_id="test", amadeus_client_secret="test"))
+    @patch.object(travel, "request_json")
+    def test_amadeus_requests(self, request, _):
+        request.side_effect = [({"access_token": "test"}, None), ({"data": [{"id": "1"}]}, None)]
+        self.assertEqual(travel.search_flights("JFK", "LHR", "2099-01-01")["flight_results"], [{"id": "1"}])
+        self.assertIn("/v2/shopping/flight-offers", request.call_args.args[1])
+
+
+class DocumentTests(unittest.TestCase):
+    def test_real_files_and_paths(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(documents, "REPORTS", Path(directory)):
+            self.assertTrue(documents.create_pdf("Hello <world>", "sample")["ok"])
+            self.assertTrue((Path(directory) / "sample.pdf").read_bytes().startswith(b"%PDF"))
+            self.assertTrue(documents.create_excel([["Name", "Value"], ["A", 2]], "sheet")["ok"])
+            book = load_workbook(Path(directory) / "sheet.xlsx")
+            self.assertEqual(book.active["B2"].value, 2)
+            book.close()
+            self.assertTrue(documents.save_report("Hello", "report")["ok"])
+            self.assertEqual((Path(directory) / "report.txt").read_text(), "Hello")
+            self.assertFalse(documents.save_report("bad", "../escape")["ok"])
+            self.assertFalse(documents.save_report("overwrite", "report")["ok"])
+
+
+class UtilityTests(unittest.TestCase):
+    def test_tools(self):
+        self.assertEqual(utility.calculate("(2 + 3) * 4")["result"], 20)
+        for expression in ("__import__('os')", "1/0", "2**100000", "not math"):
+            self.assertFalse(utility.calculate(expression)["ok"])
+        self.assertIn("date", utility.get_current_date())
+        self.assertIn('"a": 1', utility.format_data({"a": 1})["formatted"])
+
+
+class ProtocolTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stdio_servers(self):
+        tools = {
+            "research": ("web_search", "extract_webpage", "summarize_sources"),
+            "travel": ("search_flights", "compare_flights", "get_airline_details"),
+            "document": ("create_pdf", "create_excel", "save_report"),
+            "utility": ("calculate", "get_current_date", "format_data"),
+        }
+        prefix = "protocol_test_" + uuid.uuid4().hex
+        calls = {
+            "research": [("web_search", {"query": "test"}, False),
+                         ("extract_webpage", {"url": "http://127.0.0.1"}, False),
+                         ("summarize_sources", {"content": "One. Two."}, True)],
+            "travel": [("search_flights", {"origin": "JFK", "destination": "LHR", "date": "2099-01-01"}, False),
+                       ("compare_flights", {"flight_results": []}, True),
+                       ("get_airline_details", {"airline": "BA"}, False)],
+            "document": [("create_pdf", {"content": "Test", "filename": prefix}, True),
+                         ("create_excel", {"data": [["Test", 1]], "filename": prefix}, True),
+                         ("save_report", {"content": "Test", "filename": prefix}, True)],
+            "utility": [("calculate", {"expression": "2 + 3"}, True),
+                        ("get_current_date", {}, True), ("format_data", {"data": {"a": 1}}, True)],
+        }
+        self.addCleanup(lambda: [(ROOT / "generated_reports" / (prefix + ext)).unlink(missing_ok=True)
+                                 for ext in (".pdf", ".xlsx", ".txt")])
+        for name, expected in tools.items():
+            with self.subTest(server=name):
+                env = dict(os.environ)
+                for key in ("WEB_SEARCH_API_KEY", "AMADEUS_CLIENT_ID", "AMADEUS_CLIENT_SECRET"):
+                    env[key] = ""
+                params = StdioServerParameters(command=sys.executable,
+                    args=["-m", f"mcp_servers.{name}_server"], cwd=str(ROOT), env=env)
+                async with stdio_client(params) as (read, write):
+                    async with ClientSession(read, write) as session:
+                        await session.initialize()
+                        listing = await session.list_tools()
+                        self.assertEqual({t.name for t in listing.tools}, set(expected))
+                        self.assertTrue(all(t.description for t in listing.tools))
+                        for tool, arguments, expected_ok in calls[name]:
+                            result = await session.call_tool(tool, arguments)
+                            self.assertFalse(result.isError, tool)
+                            self.assertEqual(result.structuredContent["ok"], expected_ok, tool)
