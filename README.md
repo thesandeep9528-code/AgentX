@@ -136,3 +136,37 @@ Server connections are reported as stale when no successful interaction has been
 Monitoring storage failures produce a warning and disable persistence for that run while execution continues. Keep the database private. New records redact common credential fields and configured secrets, and the view also redacts legacy records. Unrecognized secrets in arbitrary text may still require manual review.
 
 Run the regression and monitoring tests with `python -m unittest discover -s tests -v`.
+
+## Phase 6 application
+
+Activate the environment and start the main interface from the project root.
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+Copy-Item .env.example .env
+python -m streamlit run ui/app.py
+```
+
+Skip the copy command if `.env` already exists. Set `OPENAI_API_KEY` privately before submitting a task. Web search also requires `WEB_SEARCH_API_KEY` for Brave Search. Flight searches require the two Amadeus credentials.
+
+The interface submits a durable SQLite job and starts a separate worker. The worker discovers MCP tools, plans and validates steps, executes calls through stdio, and processes the recorded results. The interface reads the execution journal for progress and displays verified report downloads. Closing the browser leaves the worker running while the machine remains available. A worker or machine interruption can leave a stale job requiring a new submission.
+
+Clarification creates a linked job with the original context and completed results. Review the new instruction before continuing. The planner is instructed to avoid repeating completed actions.
+
+### Action approvals
+
+Reviewed local research, travel lookup, utility, and report tools can run automatically. The approval policy in `agent/approval.py` requires explicit approval for every other tool. Each approval is bound to a particular step and argument digest, expires after 15 minutes, and can be rejected in the interface. A command-line execution without an approval handler refuses such actions. Review new server tools before adding them to the automatic policy.
+
+### Results and history
+
+The result processor uses recorded tool outputs for the final response and source list. PDF, Excel and text downloads are offered only for existing files inside `generated_reports/`. Legacy task history remains available. The database and generated reports are local and excluded from Git.
+
+Run Phase 6 tests with
+
+```powershell
+python -m unittest discover -s tests -p test_application.py -v
+python -m unittest discover -s tests -v
+```
+
+Automated integration tests use real local MCP servers and report generation. Model responses and external search responses are controlled test fixtures. Live OpenAI and provider requests require configured credentials.

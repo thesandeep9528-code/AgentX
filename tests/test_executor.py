@@ -7,7 +7,7 @@ import unittest
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from agent.executor import (ExecutionEngine, ExecutionError, resolve_arguments,
                             run_instruction, transient_failure)
@@ -55,6 +55,11 @@ class FakeSession:
 
 class ExecutorTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        from agent.approval import requires_approval
+        policy = patch("agent.executor.requires_approval",
+                       side_effect=lambda server, tool: False if server == "test" else requires_approval(server, tool))
+        policy.start()
+        self.addCleanup(policy.stop)
         self.logger = ExecutionLogger(":memory:")
         self.addCleanup(self.logger.close)
         self.registry = fixture_registry()

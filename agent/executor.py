@@ -18,6 +18,7 @@ from monitoring.event_manager import EventManager, utc_now
 from monitoring.execution_logger import safe_logger
 from .llm_client import LLMError
 from .planner import Planner, is_reference, validate_plan
+from .approval import requires_approval
 
 
 class ExecutionError(RuntimeError):
@@ -88,13 +89,14 @@ def transient_failure(payload):
 
 
 class ExecutionEngine:
-    def __init__(self, registry, sessions, logger, events=None, settings=None):
+    def __init__(self, registry, sessions, logger, events=None, settings=None, approval_handler=None):
         self.registry = registry
         self.sessions = sessions
         self.logger = safe_logger(logger)
         self.events = events or EventManager()
         self.events.attach_logger(self.logger)
         self.settings = settings or load_settings()
+        self.approval_handler = approval_handler
 
     def update(self, state, status, **changes):
         state.update(changes, execution_status=status)
@@ -121,6 +123,15 @@ class ExecutionEngine:
                 raise ExecutionError("MCP server is unavailable.")
             self.update(state, "running", input_arguments=arguments)
             for attempt in range(1, self.settings.max_tool_retries + 2):
+                if requires_approval(step["server_name"], step["tool_name"]):
+                    if self.approval_handler is None:
+                        raise ExecutionError("This action requires explicit user approval.")
+                    self.events.emit("approval.requested", task_id, step_id=step_id, status="awaiting_approval")
+                    approved = await self.approval_handler(task_id, step_id, step["server_name"],
+                                                           step["tool_name"], arguments)
+                    if approved is not True:
+                        raise ExecutionError("The action was not approved.")
+                    self.events.emit("approval.granted", task_id, step_id=step_id, status="running")
                 invocation_id = str(uuid.uuid4())
                 self.logger.invocation_start(invocation_id, state, attempt)
                 self.events.emit("tool.started", task_id, step_id=step_id,
@@ -297,12 +308,13 @@ def rebase_plan(plan, task_id, iteration):
     return plan
 
 
-async def run_instruction(instruction, registry, sessions, logger, events=None, settings=None, planner=None):
+async def run_instruction(instruction, registry, sessions, logger, events=None, settings=None, planner=None,
+                          task_id=None, approval_handler=None, initial_context=None):
     settings = settings or load_settings()
     planner = planner or Planner(registry)
     events = events or EventManager()
-    engine = ExecutionEngine(registry, sessions, logger, events, settings)
-    task_id = str(uuid.uuid4())
+    engine = ExecutionEngine(registry, sessions, logger, events, settings, approval_handler)
+    task_id = task_id or str(uuid.uuid4())
     logger = safe_logger(logger)
     events.attach_logger(logger)
     logger.task_start(task_id, instruction)
@@ -313,14 +325,19 @@ async def run_instruction(instruction, registry, sessions, logger, events=None, 
     try:
         next_instruction = instruction
         for iteration in range(1, settings.max_execution_iterations + 1):
-            context = {"original_instruction": instruction, "history": history} if history else None
+            context = {"original_instruction": instruction, "history": history,
+                       "previous_context": initial_context} if history or initial_context else None
+            events.emit("planning.started", task_id, status="planning")
             plan = await asyncio.to_thread(planner.plan, next_instruction, context)
             plan = rebase_plan(plan, task_id, iteration)
+            events.emit("plan.generated", task_id, status=plan["status"], steps=[
+                {"step_id": s["step_id"], "tool_name": s["tool_name"], "server_name": s["server_name"]}
+                for s in plan["steps"]])
             if plan["status"] == "clarification":
                 # Validate clarification plans as well.
                 await engine.execute_steps(plan)
                 status = "clarification"
-                response = {"questions": plan["questions"]}
+                response = {"questions": plan["questions"], "steps": history}
                 break
             states = await engine.execute_steps(plan)
             history.append({"iteration": iteration, "steps": states})
@@ -329,7 +346,8 @@ async def run_instruction(instruction, registry, sessions, logger, events=None, 
                 response = {"error": "One or more steps failed.", "steps": history}
                 break
             raw = await asyncio.to_thread(planner.llm.complete_json, ASSESSMENT_PROMPT,
-                json.dumps({"instruction": instruction, "execution_history": history}, ensure_ascii=False))
+                json.dumps({"instruction": instruction, "execution_history": history,
+                            "previous_context": initial_context}, ensure_ascii=False))
             try:
                 assessment = Assessment.model_validate(raw)
             except ValidationError:
@@ -376,14 +394,16 @@ async def execute_saved_plan(plan, logger, events=None):
         return await engine.execute_plan(plan)
 
 
-async def execute_instruction(instruction, logger, events=None):
+async def execute_instruction(instruction, logger, events=None, *, task_id=None,
+                              approval_handler=None, initial_context=None):
     logger = safe_logger(logger)
     events = events or EventManager()
     events.attach_logger(logger)
     async with connected_servers(events=events) as connections:
         if connections.errors:
             raise ExecutionError("MCP discovery failed for: " + ", ".join(connections.errors))
-        return await run_instruction(instruction, connections.registry, connections.sessions, logger, events)
+        return await run_instruction(instruction, connections.registry, connections.sessions, logger, events,
+            task_id=task_id, approval_handler=approval_handler, initial_context=initial_context)
 
 
 def main():

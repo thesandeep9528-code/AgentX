@@ -34,6 +34,13 @@ def plan(steps):
 
 
 class MonitoringTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        from agent.approval import requires_approval
+        policy = patch("agent.executor.requires_approval", side_effect=lambda server, tool:
+                       False if server in ("fixture", "test", "Crash fixture") else requires_approval(server, tool))
+        policy.start()
+        self.addCleanup(policy.stop)
+
     async def test_real_parallel_sequential_events_and_history(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "history.sqlite3"

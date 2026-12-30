@@ -8,6 +8,7 @@ import uuid
 import warnings
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from config import load_settings
 
@@ -55,8 +56,20 @@ def redact(value, depth=0, secrets=None, bounded=True):
         value = INLINE.sub("[redacted]", value)
         value = re.sub(r"""(?i)(["'](?:password|secret|token|api[_-]?key|authorization)["']\s*:\s*)(["'])(.*?)\2""",
                        r'\1"[redacted]"', value)
-        # Query strings can contain credentials even with unfamiliar parameter names.
-        value = re.sub(r"(https?://[^\s?]+)\?[^\s]+", r"\1?[redacted]", value)
+        # Monitoring summaries omit query strings. Stored records retain ordinary
+        # source parameters while removing credential-like parameters.
+        def clean_url(match):
+            if bounded:
+                return match.group(1) + "?[redacted]"
+            try:
+                parts = urlsplit(match.group(0))
+                pairs = [(k, "[redacted]" if SENSITIVE.search(k) or k.lower() in
+                          {"key", "sig", "signature", "auth", "session", "code"} else v)
+                         for k, v in parse_qsl(parts.query, keep_blank_values=True)]
+                return urlunsplit(parts._replace(query=urlencode(pairs)))
+            except ValueError:
+                return match.group(1) + "?[redacted]"
+        value = re.sub(r"(https?://[^\s?]+)\?[^\s]+", clean_url, value)
         return value if not bounded or len(value) <= LIMIT else value[:LIMIT] + "… [truncated]"
     if value is None or isinstance(value, (bool, int, float)):
         return value
