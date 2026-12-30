@@ -11,5 +11,6 @@ __pycache__/
 *.sqlite3
 *.sqlite3-*
 database/research_sources/
+database/uploads/
 generated_reports/*
 !generated_reports/.gitkeep

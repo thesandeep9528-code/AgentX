@@ -1,6 +1,7 @@
 """Durable application jobs and explicit approval decisions."""
 
 import json
+import re
 import sqlite3
 import time
 import uuid
@@ -43,8 +44,10 @@ class ApplicationStore:
         finally:
             db.close()
 
-    def create_job(self, instruction, parent_id=None, context=None):
-        job_id = str(uuid.uuid4())
+    def create_job(self, instruction, parent_id=None, context=None, task_id=None):
+        job_id = task_id or str(uuid.uuid4())
+        if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", job_id):
+            raise ValueError("Invalid task ID.")
         now = utc_now()
         with self.connection() as db:
             db.execute("""INSERT INTO app_jobs

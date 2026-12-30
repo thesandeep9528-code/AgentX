@@ -31,6 +31,20 @@ def compact_output(value):
         text = value["text"]
         return {**value, "text": text[:2000], "text_excerpt": True,
                 "content_ref": archive_text(text), "text_length": len(text)}
+    if isinstance(value, dict) and isinstance(value.get("metadata"), dict) and value["metadata"].get("document_id"):
+        compact = dict(value)
+        for key in ("chunks", "matches"):
+            if isinstance(compact.get(key), list):
+                items = []
+                for item in compact[key]:
+                    if not isinstance(item, dict) or not isinstance(item.get("text"), str):
+                        items.append(item)
+                        continue
+                    text = item["text"]
+                    items.append({**item, "text": text[:1000], "text_excerpt": True,
+                                  "content_ref": archive_text(text), "text_length": len(text)})
+                compact[key] = items
+        return compact
     return value
 
 

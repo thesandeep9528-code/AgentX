@@ -108,6 +108,7 @@ class ExecutionEngine:
         self.approval_handler = approval_handler
         self.attempted = {}
         self.research = None
+        self.document_llm = None
 
     def seed_prior(self, steps):
         for sid, step in steps.items():
@@ -167,6 +168,15 @@ class ExecutionEngine:
                                  tool_name=step["tool_name"], server_name=step["server_name"],
                                  status="running", input_summary=arguments, attempt=attempt)
                 research_call = self.research and step["server_name"] == "AgentX Research" and step["tool_name"] in ("web_search", "extract_webpage")
+                document_call = step["server_name"] == "AgentX Documents" and step["tool_name"] in (
+                    "inspect_document", "search_document", "extract_document_data", "compare_documents_tool")
+                if document_call:
+                    self.events.emit("document.extraction.started", task_id, step_id=step_id,
+                                     status="running", tool_name=step["tool_name"])
+                    if step["tool_name"] == "search_document":
+                        self.events.emit("document.retrieval.started", task_id, step_id=step_id, status="running")
+                    elif step["tool_name"] == "compare_documents_tool":
+                        self.events.emit("document.comparison.started", task_id, step_id=step_id, status="running")
                 if research_call:
                     self.research.invocation_started(step["tool_name"], arguments, step_id)
                 call_started = time.monotonic()
@@ -189,6 +199,27 @@ class ExecutionEngine:
                         output_schema = self.registry.get(step["server_name"], step["tool_name"]).output_schema
                         if output_schema and not Draft202012Validator(output_schema).is_valid(payload):
                             error = "Invalid tool output: result does not match the MCP schema."
+                    if not error and isinstance(payload, dict) and payload.get("ok") and self.document_llm:
+                        if step["server_name"] == "AgentX Documents" and step["tool_name"] == "search_document":
+                            from services.document_qa import answer_question
+                            try:
+                                payload["answer"] = await asyncio.to_thread(answer_question,
+                                    {"chunks": payload.get("matches", [])}, arguments.get("query", ""),
+                                    self.document_llm)
+                            except Exception:
+                                payload["answer_error"] = "A grounded document answer could not be generated."
+                        elif step["server_name"] == "AgentX Documents" and step["tool_name"] == "inspect_document":
+                            from services.document_analyzer import analyze_document
+                            self.events.emit("document.analysis.started", task_id, status="running")
+                            try:
+                                payload["analysis"] = await asyncio.to_thread(analyze_document,
+                                    {"metadata": payload.get("metadata", {}), "chunks": payload.get("chunks", []),
+                                     "errors": payload.get("extraction_errors", [])}, self.document_llm)
+                            except Exception:
+                                payload["analysis_error"] = "Document analysis could not be completed."
+                            self.events.emit("document.analysis.completed", task_id, status="completed",
+                                output_summary={"document_id": payload.get("metadata", {}).get("document_id"),
+                                                "analysis_available": "analysis" in payload})
                 except asyncio.TimeoutError:
                     error = "Tool call timed out. Its outcome may be unknown."
                 except asyncio.CancelledError:
@@ -204,6 +235,25 @@ class ExecutionEngine:
                 duration = time.monotonic() - call_started
                 if research_call:
                     self.research.observe(step["tool_name"], arguments, payload, step_id, error)
+                if (step["server_name"] == "AgentX Documents"
+                        and step["tool_name"] in ("create_pdf", "create_excel", "save_report")
+                        and not error and isinstance(payload, dict) and payload.get("ok")):
+                    self.events.emit("document.report.generated", task_id, step_id=step_id,
+                        status="completed", output_summary={"tool_name": step["tool_name"],
+                            "bytes_written": payload.get("bytes_written")})
+                if document_call:
+                    self.events.emit("document.extraction.failed" if error else "document.extraction.completed",
+                        task_id, step_id=step_id, status="failed" if error else "completed",
+                        tool_name=step["tool_name"], error_message=error,
+                        output_summary={"document_id": arguments.get("document_id"),
+                            "match_count": len(payload.get("matches", [])) if isinstance(payload, dict) else 0})
+                    if step["tool_name"] == "search_document":
+                        self.events.emit("document.retrieval.completed", task_id, step_id=step_id,
+                            status="failed" if error else "completed",
+                            output_summary={"match_count": len(payload.get("matches", [])) if isinstance(payload, dict) else 0})
+                    elif step["tool_name"] == "compare_documents_tool":
+                        self.events.emit("document.comparison.completed", task_id, step_id=step_id,
+                                         status="failed" if error else "completed")
                 self.logger.invocation_finish(invocation_id, "failed" if error else "completed",
                                               payload, duration, error)
                 if error:
@@ -349,8 +399,11 @@ async def run_instruction(instruction, registry, sessions, logger, events=None, 
     events.emit("task.started", task_id, status="running", objective=instruction)
     memory = TaskMemory(logger, task_id)
     engine.research = ResearchEngine(instruction, task_id, memory, events)
+    engine.document_llm = planner.llm
     engine.research.expected = bool(re.search(r"\b(research|investigate|sources|web search|fact.check)\b", instruction, re.I))
     memory.record("objective", {"instruction": instruction})
+    if initial_context and initial_context.get("documents"):
+        memory.record("documents", {"documents": initial_context["documents"], "task_id": task_id})
     corrector = SelfCorrector(registry)
     history, prior_steps = [], {}
     feedback = None

@@ -18,6 +18,9 @@ class Settings:
     max_execution_iterations: int = 3
     tool_timeout_seconds: int = 60
     max_tool_retries: int = 2
+    document_chunk_size: int = 4000
+    document_chunk_overlap: int = 400
+    max_document_size_mb: int = 20
 
     def credential_status(self) -> dict[str, bool]:
         """Return presence only, without exposing credential values."""
@@ -50,6 +53,10 @@ def load_settings() -> Settings:
     except ValueError:
         max_plan_steps = 12
 
+    document_chunk_size = bounded_int("AGENTX_DOCUMENT_CHUNK_SIZE", 4000, 500, 20_000)
+    document_chunk_overlap = bounded_int("AGENTX_DOCUMENT_CHUNK_OVERLAP", 400, 0, 19_999)
+    if document_chunk_overlap >= document_chunk_size:
+        document_chunk_overlap = min(400, document_chunk_size - 1)
     return Settings(
         openai_api_key=optional_value("OPENAI_API_KEY"),
         web_search_api_key=optional_value("WEB_SEARCH_API_KEY"),
@@ -60,4 +67,7 @@ def load_settings() -> Settings:
         max_execution_iterations=bounded_int("AGENTX_MAX_EXECUTION_ITERATIONS", 3, 1, 20),
         tool_timeout_seconds=bounded_int("AGENTX_TOOL_TIMEOUT_SECONDS", 60, 1, 3600),
         max_tool_retries=bounded_int("AGENTX_MAX_TOOL_RETRIES", 2, 0, 5),
+        document_chunk_size=document_chunk_size,
+        document_chunk_overlap=document_chunk_overlap,
+        max_document_size_mb=bounded_int("AGENTX_MAX_DOCUMENT_SIZE_MB", 20, 1, 100),
     )

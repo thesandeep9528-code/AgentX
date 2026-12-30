@@ -5,7 +5,8 @@
 AUTOMATIC_TOOLS = {
     "AgentX Research": frozenset({"web_search", "extract_webpage", "summarize_sources"}),
     "AgentX Travel": frozenset({"search_flights", "compare_flights", "get_airline_details"}),
-    "AgentX Documents": frozenset({"create_pdf", "create_excel", "save_report"}),
+    "AgentX Documents": frozenset({"create_pdf", "create_excel", "save_report",
+        "inspect_document", "search_document", "extract_document_data", "compare_documents_tool"}),
     "AgentX Utilities": frozenset({"calculate", "get_current_date", "format_data"}),
 }
 

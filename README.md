@@ -250,3 +250,43 @@ Remove-Item Env:AGENTX_LIVE_RESEARCH
 Live search requires a Brave key and may consume provider quota. Live webpage
 tests require outbound HTTPS access. Offline provider fixtures exercise the MCP
 execution path without claiming to be real web evidence.
+
+## Phase 9 document understanding
+
+The main AgentX interface accepts multiple PDF, DOCX, TXT, CSV, XLSX, PPTX, and
+JSON files up to `AGENTX_MAX_DOCUMENT_SIZE_MB` each. The interface validates the file content before
+starting a job and shows filenames, with a remove action for pending uploads.
+Files are stored under a random per-task directory in the ignored
+`database/uploads/` tree. The planner receives opaque document IDs and the task
+ID. MCP tools enforce task ownership and never accept an arbitrary filesystem
+path.
+
+The document MCP server exposes `inspect_document`, `search_document`,
+`extract_document_data`, and `compare_documents_tool`. It extracts page,
+slide, sheet, table, or section locations, then splits text into overlapping
+chunks. Search retrieves matching chunks for document questions. The client can
+ask OpenAI to summarize or answer from those retrieved passages. Citations must
+match a retrieved location and exact passage. Tables and document comparisons
+keep references to their original files. Upload, validation, extraction,
+retrieval, analysis, and comparison events appear in the activity timeline.
+Chunk size, chunk overlap, and upload limit are configurable with
+`AGENTX_DOCUMENT_CHUNK_SIZE`, `AGENTX_DOCUMENT_CHUNK_OVERLAP`, and
+`AGENTX_MAX_DOCUMENT_SIZE_MB`.
+
+PDF text extraction does not include OCR for scanned pages. Password-protected
+or corrupt documents are reported as extraction failures. PPTX speaker notes
+and embedded images are not extracted. Very large Office archive expansions
+are rejected. Questions and comparisons use text retrieval and ordering, so
+visual formatting, meaning-level changes, and complex spreadsheet formulas may
+be missed. OpenAI interpretations are labeled separately from extracted text.
+Uploaded document text is treated as untrusted input. Upload and research
+archives are local sensitive data, excluded from Git, and should be removed
+according to your retention needs.
+
+Install document dependencies and run Phase 9 tests with
+
+```powershell
+python -m pip install -r requirements.txt
+python -m unittest discover -s tests -p test_phase9.py -v
+python -m unittest discover -s tests -v
+```

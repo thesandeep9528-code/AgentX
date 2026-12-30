@@ -122,7 +122,9 @@ def validate_evidence(objective, history, registry=None):
                     issue("empty_results", f"The {field} collection is empty or malformed.", sid, current)
             if "text" in output and not str(output["text"] or "").strip():
                 issue("empty_output", "The extracted text is empty.", sid, current)
-            if step.get("server_name") == "AgentX Documents" and output.get("ok") is True:
+            if (step.get("server_name") == "AgentX Documents"
+                    and step.get("tool_name") in ("create_pdf", "create_excel", "save_report")
+                    and output.get("ok") is True):
                 path = verified_report(output.get("path"))
                 if path:
                     formats.add(path.suffix.lower())

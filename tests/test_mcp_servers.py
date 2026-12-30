@@ -81,6 +81,17 @@ class DocumentTests(unittest.TestCase):
             self.assertFalse(documents.save_report("bad", "../escape")["ok"])
             self.assertFalse(documents.save_report("overwrite", "report")["ok"])
 
+    def test_inspect_document_through_tool(self):
+        from services.document_processor import store_upload, ROOT
+        import shutil
+        task_id = uuid.uuid4().hex
+        saved = store_upload(task_id, "notes.txt", b"Hello document extraction with evidence.")
+        self.addCleanup(lambda: shutil.rmtree(ROOT / task_id, ignore_errors=True))
+        inspected = documents.inspect_document(task_id, saved["document_id"])
+        self.assertTrue(inspected["ok"])
+        self.assertEqual(inspected["chunks"][0]["text"], "Hello document extraction with evidence.")
+        self.assertFalse(documents.inspect_document(uuid.uuid4().hex, saved["document_id"])["ok"])
+
 
 class UtilityTests(unittest.TestCase):
     def test_tools(self):
@@ -96,7 +107,8 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
         tools = {
             "research": ("web_search", "extract_webpage", "summarize_sources"),
             "travel": ("search_flights", "compare_flights", "get_airline_details"),
-            "document": ("create_pdf", "create_excel", "save_report"),
+            "document": ("create_pdf", "create_excel", "save_report", "inspect_document",
+                         "search_document", "extract_document_data", "compare_documents_tool"),
             "utility": ("calculate", "get_current_date", "format_data"),
         }
         prefix = "protocol_test_" + uuid.uuid4().hex
@@ -109,7 +121,8 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                        ("get_airline_details", {"airline": "BA"}, False)],
             "document": [("create_pdf", {"content": "Test", "filename": prefix}, True),
                          ("create_excel", {"data": [["Test", 1]], "filename": prefix}, True),
-                         ("save_report", {"content": "Test", "filename": prefix}, True)],
+                         ("save_report", {"content": "Test", "filename": prefix}, True),
+                         ("inspect_document", {"task_id": uuid.uuid4().hex, "document_id": uuid.uuid4().hex}, False)],
             "utility": [("calculate", {"expression": "2 + 3"}, True),
                         ("get_current_date", {}, True), ("format_data", {"data": {"a": 1}}, True)],
         }

@@ -230,7 +230,7 @@ class RealMCPTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(lambda: path.unlink(missing_ok=True))
         async with connected_servers() as connections:
             self.assertFalse(connections.errors)
-            self.assertEqual(len(connections.registry.list_tools()), 12)
+            self.assertEqual(len(connections.registry.list_tools()), 16)
             p = plan([step("a", "calculate", "AgentX Utilities", {"expression": "1200 + 2500 + 800"}),
                       step("b", "create_pdf", "AgentX Documents", {
                           "content": {"$from_step": "a", "path": "/result", "format": "json"},

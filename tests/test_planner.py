@@ -59,7 +59,7 @@ class PlannerTests(unittest.TestCase):
         cls.registry = discovery.registry
 
     def test_real_discovery_and_examples(self):
-        self.assertEqual(len(self.registry.list_tools()), 12)
+        self.assertEqual(len(self.registry.list_tools()), 16)
         for instruction, draft in EXAMPLES:
             with self.subTest(instruction=instruction):
                 llm = MagicMock()
@@ -67,7 +67,7 @@ class PlannerTests(unittest.TestCase):
                 result = Planner(self.registry, llm=llm).plan(instruction)
                 self.assertTrue(result["task_id"])
                 payload = json.loads(llm.complete_json.call_args.args[1])
-                self.assertEqual(len(payload["available_tools"]), 12)
+                self.assertEqual(len(payload["available_tools"]), 16)
                 self.assertEqual(payload["instruction"], instruction)
                 self.assertEqual(result["status"], draft["status"])
 

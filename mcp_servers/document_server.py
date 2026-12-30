@@ -1,7 +1,9 @@
 """Generate local reports within the project reports directory."""
 
 import io
+import json
 import re
+import uuid
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -11,6 +13,9 @@ from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 
 from .common import failure, success
+from services.document_processor import (DocumentProcessingError, extract_document,
+    load_task_document, retrieve_chunks)
+from services.document_comparator import compare_documents
 
 mcp = FastMCP("AgentX Documents")
 REPORTS = Path(__file__).resolve().parent.parent / "generated_reports"
@@ -78,6 +83,68 @@ def save_report(content: str, filename: str) -> dict[str, object]:
     if not content.strip() or len(content) > 100_000:
         return failure("invalid_content", "Provide 1–100,000 characters.")
     return save_bytes(filename, ".txt", content.encode("utf-8"))
+
+
+def load_document(task_id, document_id):
+    path = load_task_document(task_id, document_id)
+    document = extract_document(path)
+    document["metadata"]["document_id"] = document_id
+    document["metadata"]["task_id"] = task_id
+    document["metadata"]["source_filename"] = path.name
+    return document
+
+
+@mcp.tool(structured_output=True, description="Inspect a task-owned uploaded PDF, DOCX, TXT, CSV, XLSX, PPTX or JSON. Returns actual extracted text chunks, locations and table metadata.")
+def inspect_document(task_id: str, document_id: str) -> dict[str, object]:
+    try:
+        document = load_document(task_id, document_id)
+        chunks = document["chunks"]
+        # Keep the structured MCP response bounded. Additional pages remain retrievable.
+        excerpts = [{"location": c["location"], "text": c["text"]} for c in chunks[:20]]
+        return success(metadata=document["metadata"], chunks=excerpts, total_chunks=len(chunks),
+                       tables=[{"location": t["location"], "row_count": len(t["rows"]),
+                                "preview": t["rows"][:20]} for t in document["tables"]],
+                       extraction_errors=document["errors"], truncated=len(chunks) > 20)
+    except (DocumentProcessingError, OSError, ValueError) as exc:
+        return failure("document_processing_error", str(exc)[:300])
+
+
+@mcp.tool(structured_output=True, description="Retrieve relevant extracted passages from one uploaded task document for document question answering.")
+def search_document(task_id: str, document_id: str, query: str, limit: int = 6) -> dict[str, object]:
+    if not query.strip() or len(query) > 1000 or not 1 <= limit <= 10:
+        return failure("invalid_query", "Provide a query of up to 1000 characters and a limit from 1 to 10.")
+    try:
+        document = load_document(task_id, document_id)
+        matches = retrieve_chunks(document, query, limit)
+        return success(document_id=document_id, filename=document["metadata"]["filename"],
+                       matches=matches, found=bool(matches), extraction_errors=document["errors"])
+    except (DocumentProcessingError, OSError, ValueError) as exc:
+        return failure("document_processing_error", str(exc)[:300])
+
+
+@mcp.tool(structured_output=True, description="Extract actual rows and sheet/table locations from an uploaded CSV, XLSX, DOCX or PPTX.")
+def extract_document_data(task_id: str, document_id: str) -> dict[str, object]:
+    try:
+        document = load_document(task_id, document_id)
+        tables = [{"location": table["location"], "rows": table["rows"][:200],
+                   "total_rows": len(table["rows"])} for table in document["tables"]]
+        return success(document_id=document_id, filename=document["metadata"]["filename"],
+                       tables=tables, extraction_errors=document["errors"])
+    except (DocumentProcessingError, OSError, ValueError) as exc:
+        return failure("document_processing_error", str(exc)[:300])
+
+
+@mcp.tool(structured_output=True, description="Compare extracted sections and tables from at least two uploaded documents belonging to the same task.")
+def compare_documents_tool(task_id: str, document_ids: list[str]) -> dict[str, object]:
+    if not 2 <= len(document_ids) <= 10 or len(set(document_ids)) != len(document_ids):
+        return failure("invalid_documents", "Provide two to ten distinct document IDs.")
+    try:
+        documents = [load_document(task_id, document_id) for document_id in document_ids]
+        result = compare_documents(documents)
+        return success(comparisons=result["comparisons"], limitations=result["limitations"],
+                       method=result["method"])
+    except (DocumentProcessingError, OSError, ValueError) as exc:
+        return failure("document_processing_error", str(exc)[:300])
 
 
 if __name__ == "__main__":
