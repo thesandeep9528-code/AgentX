@@ -30,6 +30,11 @@ class ExecutionError(RuntimeError):
     pass
 
 
+# Keep the executor policy hook patchable for tests and integrations while
+# delegating the default decision to the centralized permission classifier.
+requires_approval = approval_required
+
+
 def call_fingerprint(server, tool, arguments):
     payload = json.dumps([server, tool, arguments], sort_keys=True, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
@@ -159,7 +164,7 @@ class ExecutionEngine:
                 raise ExecutionError("Identical tool call already attempted; reuse its recorded output or change the plan.")
             self.update(state, "running", input_arguments=arguments)
             for attempt in range(1, self.settings.max_tool_retries + 2):
-                if approval_required(step["server_name"], step["tool_name"]):
+                if requires_approval(step["server_name"], step["tool_name"]):
                     if self.approval_handler is None:
                         raise ExecutionError("This action requires explicit user approval.")
                     self.events.emit("approval.requested", task_id, step_id=step_id, status="awaiting_approval")
