@@ -157,7 +157,8 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
         for name, expected in tools.items():
             with self.subTest(server=name):
                 env = dict(os.environ)
-                for key in ("WEB_SEARCH_API_KEY", "AMADEUS_CLIENT_ID", "AMADEUS_CLIENT_SECRET"):
+                for key in ("WEB_SEARCH_API_KEY", "TAVILY_API_KEY",
+                            "AMADEUS_CLIENT_ID", "AMADEUS_CLIENT_SECRET"):
                     env[key] = ""
                 params = StdioServerParameters(command=sys.executable,
                     args=["-m", f"mcp_servers.{name}_server"], cwd=str(ROOT), env=env)
