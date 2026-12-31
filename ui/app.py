@@ -20,7 +20,7 @@ from monitoring.event_manager import EventManager
 from monitoring.execution_logger import ExecutionLogger, HistoryStore, elapsed
 from monitoring.task_monitor import TaskMonitor
 from services.application_store import ApplicationStore
-from services.browser_voice import (accept_browser_voice_event, browser_voice_error,
+from services.browser_voice import (accept_browser_voice_event, browser_voice_error, browser_voice_notice,
                                     consume_browser_audio_fallback, speech_button_html)
 from services.document_processor import DocumentProcessingError, store_upload
 from services.memory_store import get_memory_store
@@ -276,7 +276,7 @@ with st.container(border=True):
     fallback_audio, fallback_filename, audio_error = consume_browser_audio_fallback(
         voice_event, st.session_state)
     if audio_error:
-        st.error(audio_error)
+        st.toast(audio_error, icon="⚠️")
     elif fallback_audio:
         try:
             with st.status("Transcribing voice recording…", expanded=False) as voice_status:
@@ -287,10 +287,13 @@ with st.container(border=True):
                                     state="complete")
             st.rerun()
         except VoiceServiceError as exc:
-            st.error(str(exc))
+            st.toast(str(exc), icon="⚠️")
     voice_error = browser_voice_error(voice_event, st.session_state)
     if voice_error:
-        st.warning(voice_error)
+        st.toast(voice_error, icon="⚠️")
+    voice_notice = browser_voice_notice(voice_event, st.session_state)
+    if voice_notice:
+        st.toast(voice_notice, icon="🎙️")
     if st.session_state.get("voice_transcript"):
         st.caption("Voice transcript is in the task input below. Review or edit it before running.")
     with st.expander("Recorded audio fallback · uses your existing OpenAI key", expanded=False):
@@ -310,7 +313,7 @@ with st.container(border=True):
                         voice_status.update(label="Transcription ready.", state="complete")
                     st.rerun()
                 except VoiceServiceError as exc:
-                    st.error(str(exc))
+                    st.toast(str(exc), icon="⚠️")
             if not load_settings().openai_api_key:
                 st.caption("OPENAI_API_KEY is required for this fallback. Browser recognition does not need it.")
             if retry_col.button("Clear recording and retry"):

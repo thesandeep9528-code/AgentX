@@ -38,6 +38,20 @@ def browser_voice_error(event, session_state):
     return message[:500]
 
 
+def browser_voice_notice(event, session_state):
+    """Return each informational browser voice notice once for a toast."""
+    if not isinstance(event, dict) or event.get("type") != "notice":
+        return None
+    event_id = event.get("event_id")
+    message = event.get("message")
+    if not isinstance(event_id, str) or not event_id or not isinstance(message, str):
+        return None
+    if session_state.get("browser_voice_notice_id") == event_id:
+        return None
+    session_state["browser_voice_notice_id"] = event_id
+    return message[:500]
+
+
 def consume_browser_audio_fallback(event, session_state):
     """Decode one browser-recorded audio fallback event, once per event ID.
 

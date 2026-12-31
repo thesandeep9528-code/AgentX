@@ -55,6 +55,13 @@
       sentError = true;
       setStatus(message, "error");
       send({ type: "error", event_id: String(Date.now()) + Math.random(), code, message });
+      window.setTimeout(() => {
+        if (!recording) setStatus("", "");
+      }, 4500);
+    }
+
+    function sendNotice(message) {
+      send({ type: "notice", event_id: String(Date.now()) + Math.random(), message });
     }
 
     function releaseAudioStream() {
@@ -155,7 +162,11 @@
             return;
           }
           fallbackMode = true;
-          setStatus("Browser recognition is unavailable. Speak, then stop to transcribe with your existing OpenAI key.", "active");
+          setStatus("Recording for transcription…", "active");
+          sendNotice("Browser recognition is unavailable. Speak, then stop recording to use OpenAI transcription.");
+          window.setTimeout(() => {
+            if (fallbackMode && recording) setStatus("", "");
+          }, 4500);
           return;
         }
         recognition = new Recognition();
@@ -177,6 +188,7 @@
           gotResult = true;
           stopAudioCapture(false);
           setStatus("Transcript captured. Review it in the task input below.", "active");
+          window.setTimeout(() => setStatus("", ""), 4500);
           send({ type: "transcript", event_id: String(Date.now()) + Math.random(), text: transcript });
         };
         recognition.onerror = (event) => {
@@ -190,7 +202,11 @@
           };
           if (code === "network" && mediaRecorder && mediaRecorder.state === "recording") {
             fallbackMode = true;
-            setStatus(messages[code], "active");
+            setStatus("Recording for transcription…", "active");
+            sendNotice(messages[code]);
+            window.setTimeout(() => {
+              if (fallbackMode && recording) setStatus("", "");
+            }, 4500);
           } else {
             sendError(code, messages[code] || "Voice input failed. Check microphone permission and retry.");
             stopAudioCapture(false);

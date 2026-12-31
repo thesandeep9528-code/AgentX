@@ -10,6 +10,7 @@ from agent.planner import Planner
 from config import Settings
 from mcp_client.tool_registry import ToolInfo, ToolRegistry
 from services.browser_voice import (accept_browser_voice_event, browser_voice_error,
+                                    browser_voice_notice,
                                     consume_browser_audio_fallback, speech_button_html)
 from services.voice_service import VoiceService, VoiceServiceError
 
@@ -91,6 +92,12 @@ class BrowserVoiceTests(unittest.TestCase):
         self.assertEqual(browser_voice_error(event, state), event["message"])
         self.assertIsNone(browser_voice_error(event, state))
 
+    def test_browser_voice_notice_is_returned_once_for_popup(self):
+        state = {}
+        event = {"type": "notice", "event_id": "notice-1", "message": "Fallback started."}
+        self.assertEqual(browser_voice_notice(event, state), "Fallback started.")
+        self.assertIsNone(browser_voice_notice(event, state))
+
     def test_browser_audio_fallback_is_decoded_once(self):
         state = {}
         raw_audio = b"captured browser audio"
@@ -122,7 +129,7 @@ class BrowserVoiceTests(unittest.TestCase):
         component = Path(__file__).parents[1] / "ui" / "components" / "voice_input" / "index.html"
         source = component.read_text(encoding="utf-8")
         for token in ("SpeechRecognition", "webkitSpeechRecognition", "MediaRecorder", "not-allowed",
-                      "audio_fallback", "Stop recording", "streamlit:setComponentValue"):
+                      "audio_fallback", "Stop recording", "sendNotice", "streamlit:setComponentValue"):
             self.assertIn(token, source)
 
 
