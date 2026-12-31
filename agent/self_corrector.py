@@ -37,16 +37,25 @@ class SelfCorrector:
         has_return_date = bool(re.search(
             r"\b(?:20\d{2}-\d{2}-\d{2}|\d{1,2}\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+20\d{2})\b",
             answer, re.I))
+        has_stated_budget = bool(re.search(r"(?:INR|₹|rupees?)\s*\d[\d,]*(?:\.\d+)?|\b\d[\d,]*\s*(?:INR|rupees?)\b",
+                                           known, re.I))
         if no_preference:
             questions = [q for q in questions if not re.search(
                 r"preference|activity|activities|itinerary|hotel choice", q, re.I)]
         if budget_hotels:
             questions = [q for q in questions if not re.search(
                 r"specific hotel|which hotel|hotel choice|accommodation choice|choose a hotel", q, re.I)]
+        if any(tool["server_name"] == "AgentX Travel" and tool["tool_name"] == "search_flights"
+               for tool in self.registry.list_tools()):
+            questions = [q for q in questions if not re.search(
+                r"preferred flight|which flight|choose.*flight|select.*flight|flight option to summarize", q, re.I)]
         questions = [q for q in questions if not re.search(
             r"exchange rate|currency conversion|convert.*(?:inr|usd|aed)|(?:inr|usd|aed).*rate", q, re.I)]
         if has_return_date:
             questions = [q for q in questions if not re.search(r"return date|when.*return|date.*return", q, re.I)]
+        if has_stated_budget:
+            questions = [q for q in questions if not re.search(
+                r"confirm.*budget|budget.*confirm|total budget.*trip|budget.*all expenses", q, re.I)]
         if questions:
             return Correction("clarification", "Additional user information is required.", questions)
         latest = history[-1].get("steps", {}) if history else {}
@@ -58,6 +67,22 @@ class SelfCorrector:
                                       tool=step.get("tool_name"))
             errors.append({"step_id": step["step_id"], "server_name": step.get("server_name"),
                            "tool_name": step.get("tool_name"), **decision.as_dict()})
+        source_failures = [error for error in errors
+                           if error["code"] in ("source_access_denied", "source_rate_limited")]
+        extracted_source_exists = any(
+            step.get("execution_status") == "completed"
+            and step.get("server_name") == "AgentX Research"
+            and step.get("tool_name") == "extract_webpage"
+            and isinstance(step.get("output_result"), dict)
+            and isinstance(step["output_result"].get("text"), str)
+            and bool(step["output_result"]["text"].strip())
+            for iteration in history for step in (iteration.get("steps", {}) or {}).values()
+        )
+        if source_failures and not extracted_source_exists:
+            return Correction("replan", "Some source sites denied or rate-limited extraction. Try other real search result URLs.",
+                              errors=source_failures)
+        if extracted_source_exists:
+            errors = [error for error in errors if error not in source_failures]
         if any(e["code"] == "approval_required" for e in errors):
             return Correction("stop", "An action requires explicit approval.", errors=errors)
         credential_errors = [e for e in errors

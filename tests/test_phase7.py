@@ -52,6 +52,41 @@ class Phase7Tests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("empty_results", [x["code"] for x in checks["issues"]])
         self.assertTrue(result.missing_information)
 
+    async def test_01a_failed_source_extraction_is_non_blocking_when_other_source_succeeded(self):
+        history = [{"steps": {
+            "search": {"step_id": "search", "server_name": "AgentX Research", "tool_name": "web_search",
+                       "execution_status": "completed", "output_result": {"ok": True, "results": []}},
+            "blocked": {"step_id": "blocked", "server_name": "AgentX Research", "tool_name": "extract_webpage",
+                        "execution_status": "failed", "output_result": {"ok": False},
+                        "error_message": "Webpage returned HTTP 403."},
+            "extracted": {"step_id": "extracted", "server_name": "AgentX Research", "tool_name": "extract_webpage",
+                          "execution_status": "completed", "output_result": {"ok": True, "text": "Actual source text."}},
+        }}]
+        checks = validate_evidence("Research", history)
+        blocked = next(issue for issue in checks["issues"] if issue["code"] == "source_unavailable")
+        self.assertFalse(blocked["blocking"])
+
+    async def test_01b_source_http_errors_are_not_provider_credential_errors(self):
+        for status, expected in ((403, "source_access_denied"), (429, "source_rate_limited")):
+            decision = classify_error({"output_result": {"ok": False, "error": {
+                "code": "http_error", "message": f"Webpage returned HTTP {status}."}}},
+                server="AgentX Research", tool="extract_webpage")
+            self.assertEqual(decision.code, expected)
+        reference = classify_error("Referenced output path does not exist.",
+                                   server="AgentX Travel", tool="compare_flights")
+        self.assertEqual(reference.code, "invalid_reference")
+        self.assertTrue(reference.argument_correction)
+
+    async def test_01c_inconsistent_evaluator_json_recovers_as_incomplete(self):
+        history = [{"steps": {"a": {"step_id": "a", "execution_status": "completed",
+                                    "output_result": {"ok": True, "result": 5}}}}]
+        invalid = evaluation(True)
+        invalid["quality_status"] = "incomplete"
+        result, _ = await evaluate_task("Calculate", history, ToolRegistry(),
+                                        ScriptedLLM(assessments=[invalid]))
+        self.assertFalse(result.task_completed)
+        self.assertIn(result.quality_status, ("incomplete", "invalid"))
+
     async def test_02_safe_argument_repair_and_unknown_tool_rejection(self):
         registry = ToolRegistry()
         registry.register(ToolInfo("fixture", "count", "Count", {
@@ -71,10 +106,17 @@ class Phase7Tests(unittest.IsolatedAsyncioTestCase):
             "Do you have any specific activities in mind for the itinerary?",
             "What specific hotel choice do you prefer from the budget hotel options?",
             "What is the exchange rate from INR to USD to assess the budget?",
+            "What is the preferred flight option to summarize for total cost?",
+            "Can you confirm the total budget in INR 50,000 for the trip, including expenses?",
         ]))
-        decision = SelfCorrector(ToolRegistry()).decide(
+        registry = ToolRegistry()
+        registry.register(ToolInfo("AgentX Travel", "search_flights", "Search real flights", {
+            "type": "object", "properties": {"origin": {"type": "string"},
+                "destination": {"type": "string"}, "date": {"type": "string"}},
+            "required": ["origin", "destination", "date"]}))
+        decision = SelfCorrector(registry).decide(
             assessment, [], "Plan my 3-day Dubai trip with budget hotels", {
-                "clarification_answer": "5 Jan 2027; no activity preference"})
+                "clarification_answer": "5 Jan 2027; INR 50,000 total budget; no activity preference"})
         self.assertNotEqual(decision.action, "clarification")
         self.assertEqual(decision.questions, [])
 

@@ -166,7 +166,7 @@ def extract_webpage(url: str) -> dict[str, object]:
         return failure("fetch_error", "Unable to retrieve the webpage.")
 
 
-@mcp.tool(structured_output=True, description="Produce a short extractive summary from supplied source text without an AI service.")
+@mcp.tool(structured_output=True, description="Produce a short extractive summary without an AI service. The content argument must be a string containing source text or JSON-serialized source objects, not a structured list argument.")
 def summarize_sources(content: str) -> dict[str, object]:
     if not content.strip() or len(content) > 100_000:
         return failure("invalid_content", "Provide 1–100,000 characters of source text.")

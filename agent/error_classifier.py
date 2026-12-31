@@ -50,6 +50,13 @@ def classify_error(error, *, registry=None, server=None, tool=None):
         message = str(error).lower()
     safe = bool(server and tool and is_retry_safe(server, tool))
     options = alternatives(registry, server, tool)
+    # A source website refusing extraction is not an API-key failure. Keep these
+    # codes distinct so the task can continue with other search results/pages.
+    if server == "AgentX Research" and tool == "extract_webpage":
+        if code == "http_error" and re.search(r"\b429\b", message):
+            return ErrorDecision("source_rate_limited", retry_safe=False)
+        if code == "http_error" and re.search(r"\b403\b", message):
+            return ErrorDecision("source_access_denied", retry_safe=False)
     if any(x in message for x in ("missing_credentials", "not configured", "missing credentials")):
         return ErrorDecision("missing_credentials", user_intervention=True)
     if (code in ("provider_auth", "authentication_error")
@@ -63,6 +70,8 @@ def classify_error(error, *, registry=None, server=None, tool=None):
         return ErrorDecision("dependency_failure")
     if "research reports require extracted" in message:
         return ErrorDecision("invalid_arguments", argument_correction=True)
+    if "referenced output path does not exist" in message:
+        return ErrorDecision("invalid_reference", argument_correction=True)
     if any(x in message for x in ("invalid arguments", "resolved tool arguments", "invalid resolved arguments",
                                   "invalid_argument", "invalid_airport", "invalid_date", "invalid_query")):
         return ErrorDecision("invalid_arguments", argument_correction=safe, alternative_tools=options)

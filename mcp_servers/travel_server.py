@@ -41,7 +41,7 @@ def _provider_failure(error):
     return failure("provider_error", "SerpApi flight search failed. Check provider status and account limits.")
 
 
-@mcp.tool(structured_output=True, description="Search real Google Flights results through SerpApi for one adult using departure and arrival IATA codes and an outbound date. Returns provider prices, airlines, itinerary details, and any booking links or tokens returned by SerpApi.")
+@mcp.tool(structured_output=True, description="Search real Google Flights results through SerpApi for one adult using departure and arrival IATA codes and an outbound date. Returns provider prices, airlines, itinerary details, and any booking links or tokens returned by SerpApi in the flight_results array.")
 def search_flights(origin: str, destination: str, date: str) -> dict[str, object]:
     origin, destination = origin.strip().upper(), destination.strip().upper()
     if not all(re.fullmatch(r"[A-Z]{3}", code) for code in (origin, destination)) or origin == destination:

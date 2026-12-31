@@ -218,6 +218,10 @@ pass the value unchanged. Use format json to serialize a result into a string.
 For calculate, use only a valid arithmetic expression with numeric literals; do
 not use symbolic names such as flight_cost or hotel_cost. If the values are not
 available from recorded tool outputs, explain the estimate in the final answer.
+When estimating a trip cost with multiple actual flight offers, use the lowest
+returned fare as the baseline, identify that choice, and show useful alternatives.
+Do not ask which flight or hotel to choose unless the user explicitly requests a
+booking or a single final selection.
 For an array of result objects that must become spreadsheet rows, use
 {"$from_step":"s1","path":"/results","format":"rows","fields":["title","url","description"]}.
 This declares a header row followed by values of the named fields in order.

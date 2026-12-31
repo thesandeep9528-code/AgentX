@@ -167,6 +167,15 @@ def validate_evidence(objective, history, registry=None):
         latest = set(history)
     issues, sources, facts, seen_urls = [], [], {}, set()
     formats = set()
+    has_extracted_source = any(
+        step.get("execution_status") == "completed"
+        and step.get("server_name") == "AgentX Research"
+        and step.get("tool_name") == "extract_webpage"
+        and isinstance(step.get("output_result"), dict)
+        and isinstance(step["output_result"].get("text"), str)
+        and bool(step["output_result"]["text"].strip())
+        for step in steps
+    )
 
     def issue(code, message, step_id=None, blocking=True):
         issues.append({"code": code, "message": message, "step_id": step_id, "blocking": blocking})
@@ -176,7 +185,12 @@ def validate_evidence(objective, history, registry=None):
         current = sid in latest
         if step.get("execution_status") != "completed":
             if current:
-                issue("failed_step", "A required step did not complete.", sid)
+                if (step.get("server_name") == "AgentX Research"
+                        and step.get("tool_name") == "extract_webpage"):
+                    issue("source_unavailable", "A source webpage could not be extracted; other sources may still support the answer.",
+                          sid, not has_extracted_source)
+                else:
+                    issue("failed_step", "A required step did not complete.", sid)
             continue
         output = step.get("output_result")
         if output is None or output == {} or output == [] or output == "":
