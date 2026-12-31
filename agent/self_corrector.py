@@ -37,12 +37,27 @@ class SelfCorrector:
                 continue
             decision = classify_error(step, registry=self.registry, server=step.get("server_name"),
                                       tool=step.get("tool_name"))
-            errors.append({"step_id": step["step_id"], **decision.as_dict()})
+            errors.append({"step_id": step["step_id"], "server_name": step.get("server_name"),
+                           "tool_name": step.get("tool_name"), **decision.as_dict()})
         if any(e["code"] == "approval_required" for e in errors):
             return Correction("stop", "An action requires explicit approval.", errors=errors)
-        if any(e["code"] in ("authentication_error", "missing_credentials") and not e["alternative_tools"]
-               for e in errors):
-            return Correction("stop", "Configure the required credentials before continuing.", errors=errors)
+        credential_errors = [e for e in errors
+                             if e["code"] in ("authentication_error", "missing_credentials")
+                             and not e["alternative_tools"]]
+        if credential_errors:
+            failed = credential_errors[0]
+            if failed.get("server_name") == "AgentX Travel" and failed.get("tool_name") == "search_flights":
+                message = ("SerpApi rejected SERPAPI_KEY. Update the key in your private .env file and retry."
+                           if failed["code"] == "authentication_error" else
+                           "SERPAPI_KEY is missing. Add it to your private .env file and retry flight search.")
+            elif failed.get("server_name") == "AgentX Travel" and failed.get("tool_name") == "get_airline_details":
+                message = ("Amadeus rejected its configured credentials. Verify AMADEUS_CLIENT_ID and "
+                           "AMADEUS_CLIENT_SECRET and retry."
+                           if failed["code"] == "authentication_error" else
+                           "Configure AMADEUS_CLIENT_ID and AMADEUS_CLIENT_SECRET to use airline lookup.")
+            else:
+                message = "The tool provider credentials need attention before this action can continue."
+            return Correction("stop", message, errors=errors)
         if any(not (e["argument_correction"] or e["alternative_tools"] or e["retry_safe"])
                and e["code"] != "dependency_failure" for e in errors):
             return Correction("stop", "The failed action cannot be safely retried or replaced.", errors=errors)

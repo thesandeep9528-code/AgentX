@@ -465,10 +465,12 @@ def workspace():
                             new_id = launch_job(store, followup, selected, context)
                             st.session_state["requested_job"] = new_id
                             st.rerun()
-            if response_text:
+            error_already_shown = bool(job and job.get("error") and response_text and
+                                       str(job["error"]).strip() == str(response_text).strip())
+            if response_text and not error_already_shown:
                 with st.chat_message("assistant", avatar="✳"):
                     st.markdown(response_text)
-                    components.html(speech_button_html(response_text), height=48, scrolling=False)
+                    st.html(speech_button_html(response_text), unsafe_allow_javascript=True)
             elif status in ("queued", "running", "awaiting_approval"):
                 st.info("AgentX is working. Actual plan and tool activity update in the execution panel.")
             if result.get("validation", {}).get("issues"):

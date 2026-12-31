@@ -122,6 +122,8 @@ class BrowserVoiceTests(unittest.TestCase):
         self.assertIn("&lt;script&gt;", markup)
         self.assertNotIn('<script>alert("x")</script>', markup)
         self.assertIn("SpeechSynthesisUtterance", markup)
+        self.assertIn("ax-speech-root", markup)
+        self.assertIn("document.currentScript.closest", markup)
         self.assertIn('id="stop"', markup)
 
     def test_browser_component_exposes_permission_errors_and_retry_control(self):

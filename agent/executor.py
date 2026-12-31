@@ -424,6 +424,7 @@ async def run_instruction(instruction, registry, sessions, logger, events=None, 
     corrector = SelfCorrector(registry)
     history, prior_steps = [], {}
     feedback = None
+    last_plan_validation_error = None
     status = "failed"
     response = {}
     try:
@@ -451,6 +452,12 @@ async def run_instruction(instruction, registry, sessions, logger, events=None, 
                 plan = corrector.repair_candidate(exc.candidate, settings.max_plan_steps, task_id, prior_steps)
                 events.emit("issue.detected", task_id, error_message=str(exc), status="invalid")
                 if plan is None:
+                    if str(exc) == last_plan_validation_error:
+                        status = "failed"
+                        response = {"error": "Planner repeated the same invalid plan after a correction attempt. Please retry or rephrase the task.",
+                                    "steps": history}
+                        break
+                    last_plan_validation_error = str(exc)
                     feedback = {"reason": str(exc), "action": "Correct the invalid plan using observed information."}
                     memory.record("correction", {"iteration": iteration, **feedback})
                     events.emit("correction.started", task_id, status="replanning", input_summary=feedback)

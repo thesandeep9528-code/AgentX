@@ -4,6 +4,7 @@ import json
 import unittest
 
 from agent.evaluator import evaluate_task
+from agent.error_classifier import classify_error
 from agent.executor import run_instruction
 from agent.planner import Planner
 from agent.result_processor import validate_evidence
@@ -125,6 +126,40 @@ class Phase7Tests(unittest.IsolatedAsyncioTestCase):
             settings=self.settings, planner=Planner(registry, llm))
         self.assertEqual(result["status"], "iteration_limit")
         self.assertEqual(len(session.calls), 3)
+
+    async def test_06a_provider_auth_failure_stops_without_unrelated_replanning(self):
+        registry = ToolRegistry()
+        registry.register(ToolInfo("AgentX Travel", "search_flights", "Search real available flights", {
+            "type": "object", "properties": {"origin": {"type": "string"},
+                "destination": {"type": "string"}, "date": {"type": "string"}},
+            "required": ["origin", "destination", "date"], "additionalProperties": False}))
+        async def handler(name, args):
+            return response({"ok": False, "error": {"code": "provider_auth",
+                "message": "SerpApi rejected the configured credentials."}})
+        session = FakeSession(handler)
+        llm = ScriptedLLM([draft([step("flight", "search_flights", "AgentX Travel",
+            {"origin": "DEL", "destination": "DXB", "date": "2027-01-02"})])], [evaluation(False)])
+        result = await run_instruction("Find flights", registry, {"AgentX Travel": session}, self.logger,
+            settings=self.settings, planner=Planner(registry, llm))
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("SERPAPI_KEY", result["error"])
+        self.assertIn("SerpApi rejected", result["error"])
+        self.assertEqual(len(llm.contexts), 1)
+        self.assertEqual(len(session.calls), 1)
+        decision = classify_error({"output_result": {"ok": False, "error": {
+            "code": "provider_auth", "message": "SerpApi rejected the configured credentials."}}},
+            registry=registry, server="AgentX Travel", tool="search_flights")
+        self.assertEqual(decision.code, "authentication_error")
+        self.assertEqual(decision.alternative_tools, [])
+
+    async def test_06b_repeated_invalid_plan_stops_before_iteration_limit(self):
+        invalid_clarification = {"status": "clarification", "objective": "Test", "steps": [], "questions": []}
+        llm = ScriptedLLM([invalid_clarification, invalid_clarification])
+        result = await run_instruction("Test", ToolRegistry(), {}, self.logger,
+            settings=self.settings, planner=Planner(ToolRegistry(), llm))
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("same invalid plan", result["error"])
+        self.assertEqual(len(llm.contexts), 2)
 
     async def test_07_clarification_recovers_completed_steps(self):
         async with connected_servers() as connections:

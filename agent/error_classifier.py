@@ -46,13 +46,17 @@ def classify_error(error, *, registry=None, server=None, tool=None):
         message = str(detail.get("message", "")) if isinstance(detail, dict) else ""
         message = f"{code} {message} {error.get('error_message') or ''}".lower()
     else:
+        code = ""
         message = str(error).lower()
     safe = bool(server and tool and is_retry_safe(server, tool))
     options = alternatives(registry, server, tool)
     if any(x in message for x in ("missing_credentials", "not configured", "missing credentials")):
-        return ErrorDecision("missing_credentials", user_intervention=True, alternative_tools=options)
-    if re.search(r"\b(401|403)\b", message) or any(x in message for x in ("authentication", "unauthorized", "invalid api key")):
-        return ErrorDecision("authentication_error", user_intervention=True, alternative_tools=options)
+        return ErrorDecision("missing_credentials", user_intervention=True)
+    if (code in ("provider_auth", "authentication_error")
+            or re.search(r"\b(401|403)\b", message)
+            or any(x in message for x in ("authentication", "unauthorized", "invalid api key",
+                                          "rejected the configured credentials"))):
+        return ErrorDecision("authentication_error", user_intervention=True)
     if "approval" in message or "not approved" in message:
         return ErrorDecision("approval_required", user_intervention=True)
     if "dependency" in message:

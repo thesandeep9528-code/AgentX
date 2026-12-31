@@ -88,21 +88,21 @@ def consume_browser_audio_fallback(event, session_state):
 def speech_button_html(text):
     """Build an isolated browser SpeechSynthesis control for one response."""
     safe_text = escape((text or "")[:4_000], quote=True)
-    return f'''<!doctype html>
-<html><head><meta charset="utf-8"><style>
-body {{ margin:0; background:transparent; color:#d9e3f4; font:13px system-ui,sans-serif; }}
-.row {{ display:flex; align-items:center; gap:8px; min-height:38px; }}
-button {{ border:1px solid rgba(148,133,255,.34); border-radius:9px; padding:8px 12px;
+    return f'''<style>
+.ax-speech-root {{ color:#d9e3f4; font:13px system-ui,sans-serif; }}
+.ax-speech-root .row {{ display:flex; align-items:center; gap:8px; min-height:38px; }}
+.ax-speech-root button {{ border:1px solid rgba(148,133,255,.34); border-radius:9px; padding:8px 12px;
   background:#151d2d; color:#edf2ff; cursor:pointer; }}
-button:hover {{ border-color:#65d9ed; }}
-span {{ color:#91a0b8; }}
-</style></head><body><div class="row" data-text="{safe_text}">
+.ax-speech-root button:hover {{ border-color:#65d9ed; }}
+.ax-speech-root span {{ color:#91a0b8; }}
+</style><div class="ax-speech-root"><div class="row" data-text="{safe_text}">
 <button type="button" id="speak">🔊 Speak response</button>
 <button type="button" id="stop">Stop</button><span id="status" aria-live="polite"></span>
-</div><script>
-const row = document.querySelector('.row');
-const status = document.querySelector('#status');
-const speak = document.querySelector('#speak');
+</div></div><script>
+const root = document.currentScript.closest('.ax-speech-root');
+const row = root.querySelector('.row');
+const status = root.querySelector('#status');
+const speak = root.querySelector('#speak');
 const synth = window.speechSynthesis;
 speak.addEventListener('click', () => {{
   if (!synth || typeof SpeechSynthesisUtterance === 'undefined') {{
@@ -116,8 +116,8 @@ speak.addEventListener('click', () => {{
   utterance.onerror = () => status.textContent = 'Speech playback failed. Try again.';
   synth.speak(utterance);
 }});
-document.querySelector('#stop').addEventListener('click', () => {{
+root.querySelector('#stop').addEventListener('click', () => {{
   if (synth) synth.cancel();
   status.textContent = 'Speech stopped.';
 }});
-</script></body></html>'''
+</script>'''
