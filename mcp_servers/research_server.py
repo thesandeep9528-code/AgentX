@@ -1,4 +1,4 @@
-"""Research tools using Brave Search and public webpage extraction."""
+"""Research tools using Tavily or Brave Search and public webpage extraction."""
 
 import http.client
 import ipaddress
@@ -67,13 +67,15 @@ class PublicHTTPSConnection(http.client.HTTPSConnection):
             raise
 
 
-@mcp.tool(structured_output=True, description="Search Brave for one query or a JSON array of up to five queries. Returns provider results.")
+@mcp.tool(structured_output=True, description="Search the configured Tavily or Brave provider for one query or a JSON array of up to five queries. Returns provider results.")
 def web_search(query: str) -> dict[str, object]:
     if not query.strip() or len(query) > 2200:
         return failure("invalid_query", "Provide a query or a JSON array of up to five queries.")
-    key = load_settings().web_search_api_key
-    if not key:
-        return failure("missing_credentials", "Configure WEB_SEARCH_API_KEY for Brave Search.")
+    settings = load_settings()
+    tavily_key = settings.tavily_api_key
+    brave_key = settings.web_search_api_key
+    if not tavily_key and not brave_key:
+        return failure("missing_credentials", "Configure TAVILY_API_KEY or WEB_SEARCH_API_KEY.")
     try:
         queries = json.loads(query) if query.lstrip().startswith("[") else [query]
     except ValueError:
@@ -84,15 +86,26 @@ def web_search(query: str) -> dict[str, object]:
         return failure("invalid_query", "Provide up to five nonempty queries.")
     results, errors = [], []
     for q in dict.fromkeys(queries):
-        data, error = request_json("GET", "https://api.search.brave.com/res/v1/web/search",
-            params={"q": q}, headers={"X-Subscription-Token": key, "Accept": "application/json"})
+        if tavily_key:
+            data, error = request_json("POST", "https://api.tavily.com/search",
+                json={"api_key": tavily_key, "query": q, "search_depth": "basic", "max_results": 10})
+            provider_results = data.get("results", []) if data else []
+            mapped_results = [{"title": r.get("title"), "url": r.get("url"),
+                "description": r.get("content"), "snippet": r.get("content"),
+                "published_at": r.get("published_date"), "query": q}
+                for r in provider_results if isinstance(r, dict)]
+        else:
+            data, error = request_json("GET", "https://api.search.brave.com/res/v1/web/search",
+                params={"q": q}, headers={"X-Subscription-Token": brave_key, "Accept": "application/json"})
+            provider_results = data.get("web", {}).get("results", []) if data else []
+            mapped_results = [{"title": r.get("title"), "url": r.get("url"),
+                "description": r.get("description"), "snippet": r.get("description"),
+                "published_at": r.get("page_age") or r.get("age"), "query": q}
+                for r in provider_results if isinstance(r, dict)]
         if error:
             errors.append({"query": q, "error": error.get("error")})
             continue
-        for r in data.get("web", {}).get("results", []):
-            results.append({"title": r.get("title"), "url": r.get("url"),
-                "description": r.get("description"), "snippet": r.get("description"),
-                "published_at": r.get("page_age") or r.get("age"), "query": q})
+        results.extend(mapped_results)
     if errors and not results:
         return {"ok": False, "error": errors[0]["error"] or {"code": "provider_error", "message": "Search failed."}}
     return success(results=results, query_errors=errors)

@@ -70,7 +70,7 @@ python -m mcp_servers.utility_server
 | Documents | `create_pdf`, `create_excel`, `save_report` |
 | Utilities | `calculate`, `get_current_date`, `format_data` |
 
-Set `WEB_SEARCH_API_KEY` to a [Brave Search API](https://api-dashboard.search.brave.com/documentation/services/web-search) key for web search. Webpage extraction accepts public HTTPS URLs. Summaries use the first three sentences of supplied text.
+Set `TAVILY_API_KEY` for Tavily search, or `WEB_SEARCH_API_KEY` for a [Brave Search API](https://api-dashboard.search.brave.com/documentation/services/web-search) key. Tavily is preferred when both are configured. Webpage extraction accepts public HTTPS URLs. Summaries use the first three sentences of supplied text.
 
 Set `AMADEUS_CLIENT_ID` and `AMADEUS_CLIENT_SECRET` for [Amadeus Self-Service](https://developers.amadeus.com/) requests. Travel uses the Amadeus test endpoint, whose inventory may be limited. Search returns provider offers for one adult. Airline lookup accepts a two-character IATA code. Missing credentials produce structured errors.
 
@@ -178,7 +178,7 @@ Copy-Item .env.example .env
 python -m streamlit run ui/app.py
 ```
 
-Skip the copy command if `.env` already exists. Set `OPENAI_API_KEY` privately before submitting a task. Web search also requires `WEB_SEARCH_API_KEY` for Brave Search. Flight searches require the two Amadeus credentials.
+Skip the copy command if `.env` already exists. Set `OPENAI_API_KEY` privately before submitting a task. Web search accepts `TAVILY_API_KEY` or `WEB_SEARCH_API_KEY` (Brave Search). Flight searches require the two Amadeus credentials.
 
 The interface submits a durable SQLite job and starts a separate worker. The worker discovers MCP tools, plans and validates steps, executes calls through stdio, and processes the recorded results. The interface reads the execution journal for progress and displays verified report downloads. Closing the browser leaves the worker running while the machine remains available. A worker or machine interruption can leave a stale job requiring a new submission.
 
@@ -236,8 +236,8 @@ external provider calls require the corresponding credentials.
 ## Phase 8 research and source intelligence
 
 The planner decomposes research objectives into queries and selects discovered MCP
-tools. Brave Search supplies real search results when `WEB_SEARCH_API_KEY` is
-configured. `web_search` accepts a query string or a JSON array of up to five
+tools. Tavily supplies real search results when `TAVILY_API_KEY` is configured;
+Brave Search is also supported with `WEB_SEARCH_API_KEY`. `web_search` accepts a query string or a JSON array of up to five
 queries. The HTTPS extractor preserves available page metadata and restricts
 requests to public addresses, bounded downloads and redirects.
 

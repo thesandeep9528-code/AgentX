@@ -34,6 +34,16 @@ class ResearchTests(unittest.TestCase):
         request.return_value = (None, {"ok": False, "error": {"code": "http_error"}})
         self.assertFalse(research.web_search("query")["ok"])
 
+    @patch.object(research, "load_settings", return_value=Settings(tavily_api_key="test"))
+    @patch.object(research, "request_json")
+    def test_tavily_provider(self, request, _):
+        request.return_value = ({"results": [{"title": "Result", "url": "https://example.org",
+            "content": "Evidence snippet", "published_date": "2026-12-30"}]}, None)
+        result = research.web_search("query")
+        self.assertEqual(result["results"][0]["snippet"], "Evidence snippet")
+        self.assertEqual(request.call_args.args[:2], ("POST", "https://api.tavily.com/search"))
+        self.assertEqual(request.call_args.kwargs["json"]["api_key"], "test")
+
     def test_extract_and_summary(self):
         self.assertFalse(research.extract_webpage("http://127.0.0.1")["ok"])
         self.assertFalse(research.extract_webpage("https://127.0.0.1")["ok"])
