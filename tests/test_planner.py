@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 from openai import APIStatusError, RateLimitError
 
-from agent.llm_client import LLMClient, LLMError
+from agent.llm_client import LLMClient, LLMError, MAX_SYSTEM_CHARS, MAX_USER_CHARS
 from agent.planner import Planner, check_references, compact_model_context, validate_plan
 from config import Settings, load_settings
 from mcp_client.server_manager import discover_tools
@@ -198,6 +198,24 @@ class LLMTests(unittest.TestCase):
         self.assertEqual(result, {"status": "ready"})
         self.assertEqual(client.chat.completions.create.call_args.kwargs["model"], "test-model")
         self.assertEqual(client.chat.completions.create.call_args.kwargs["response_format"], {"type": "json_object"})
+
+    @patch("agent.llm_client.OpenAI")
+    def test_oversized_context_is_compacted_before_request(self, sdk):
+        client = sdk.return_value.__enter__.return_value
+        client.chat.completions.create.return_value = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content='{"status":"ready"}'))])
+        payload = {
+            "instruction": "Plan a three day trip to Dubai",
+            "available_tools": [{"tool_name": f"tool_{i}", "description": "Use this tool. " * 200}
+                                for i in range(30)],
+            "history": [{"content": "previous tool response " * 100_000} for _ in range(8)],
+        }
+        LLMClient(Settings(openai_api_key="test")).complete_json(
+            "System prompt " * 10_000, json.dumps(payload))
+        messages = client.chat.completions.create.call_args.kwargs["messages"]
+        self.assertLessEqual(len(messages[0]["content"]), MAX_SYSTEM_CHARS)
+        self.assertLessEqual(len(messages[1]["content"]), MAX_USER_CHARS)
+        self.assertEqual(json.loads(messages[1]["content"])["instruction"], payload["instruction"])
 
     @patch("agent.llm_client.OpenAI")
     def test_invalid_json(self, sdk):
