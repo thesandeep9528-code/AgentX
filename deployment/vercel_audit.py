@@ -62,7 +62,13 @@ def audit(root: Path = ROOT) -> dict:
         "ui",
         "external_service_required",
         "ui/app.py and ui/monitor.py use Streamlit",
-        "Deploy the Streamlit frontend separately (or use a separately implemented supported frontend host).",
+        "Streamlit cannot run as a Vercel frontend. The current app uses local SQLite and starts a local worker subprocess; separate hosting alone does not make those production-safe.",
+    )
+    add(
+        "frontend_api_integration",
+        "blocked",
+        "ui/app.py uses ApplicationStore and subprocess.Popen; it does not call api/index.py",
+        "The current frontend is not connected to the Vercel API. Production UI task submission, authentication, memory, and report flows are not integrated with the API.",
     )
     add(
         "timeouts_and_limits",

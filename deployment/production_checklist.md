@@ -22,7 +22,10 @@ the external production system is secure or available.
   alerting, data retention, and incident response.
 - [ ] Verify Vercel Python runtime/adapter, function duration, build size, cold
   start, deployment, health and authenticated end-to-end workflow on the actual
-  plan. Deploy Streamlit separately.
+  plan. The current Streamlit app is not connected to the API and still uses
+  local SQLite plus a local worker subprocess; resolve that before production.
+- [ ] Implement or provide a shared PostgreSQL execution history/event journal;
+  task SSE is intentionally unavailable in production until then.
 - [ ] Run `python -m security.security_audit`, `python -m deployment.vercel_audit`,
   `python -m unittest discover -s tests -v`, and `pip-audit` against resolved
   dependencies. Review all findings before launch.
