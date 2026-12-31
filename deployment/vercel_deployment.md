@@ -7,9 +7,10 @@ servers must be hosted separately.
 
 ## Required services
 
-- Vercel Python functions for `api/index.py`, with a supported FastAPI entrypoint
-  and configured maximum function duration. This repository has no `vercel.json`
-  and no Vercel deployment smoke test.
+- Vercel Python function configuration is provided in the root `vercel.json`.
+  Verify the `@vercel/python` build and FastAPI entrypoint on the selected Vercel
+  runtime, and configure the maximum function duration. No Vercel deployment
+  smoke test has been run.
 - PostgreSQL with `database/postgres_schema.sql` applied. Provide `DATABASE_URL`
   through Vercel project settings and network allowlisting appropriate to the DB.
 - Private S3-compatible object storage. Give the runtime a least-privilege role;

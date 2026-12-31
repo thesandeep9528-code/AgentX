@@ -19,8 +19,8 @@ def audit(root: Path = ROOT) -> dict:
     add(
         "api_framework",
         "supported_with_adapter_required",
-        "api/index.py imports FastAPI",
-        "FastAPI is usable as a Vercel Python function only with a supported deployment entrypoint/runtime configuration; this repository has no vercel.json and no deployed smoke test.",
+        "api/index.py imports FastAPI; vercel.json routes requests to the @vercel/python function",
+        "A Vercel Python function configuration is present, but its build, FastAPI adapter behavior, function duration, and deployed smoke test have not been verified.",
     )
     add(
         "persistent_database",
@@ -67,7 +67,7 @@ def audit(root: Path = ROOT) -> dict:
     add(
         "timeouts_and_limits",
         "deployment_configuration_required",
-        "api/index.py AGENTX_API_TIMEOUT_SECONDS; deployment has no Vercel config",
+        "api/index.py AGENTX_API_TIMEOUT_SECONDS and root vercel.json",
         "Set function duration, request body limits and edge rate limits within the selected Vercel plan; long tasks stay on external workers.",
     )
     add(

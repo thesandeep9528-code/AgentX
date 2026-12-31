@@ -160,7 +160,7 @@ async def request_controls(request: Request, call_next):
         content_length = int(request.headers.get("content-length", "0"))
     except ValueError:
         return JSONResponse({"detail": "Invalid Content-Length."}, status_code=400)
-        maximum = _bounded_env("AGENTX_MAX_REQUEST_BYTES", 24 * 1024 * 1024, 1024, 100 * 1024 * 1024)
+    maximum = _bounded_env("AGENTX_MAX_REQUEST_BYTES", 24 * 1024 * 1024, 1024, 100 * 1024 * 1024)
     if content_length < 0:
         return JSONResponse({"detail": "Invalid Content-Length."}, status_code=400)
     if content_length > maximum:
