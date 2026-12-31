@@ -72,7 +72,7 @@ python -m mcp_servers.utility_server
 
 Set `TAVILY_API_KEY` for Tavily search, or `WEB_SEARCH_API_KEY` for a [Brave Search API](https://api-dashboard.search.brave.com/documentation/services/web-search) key. Tavily is preferred when both are configured. Webpage extraction accepts public HTTPS URLs. Summaries use the first three sentences of supplied text.
 
-Set `SERPAPI_KEY` to enable real Google Flights searches through SerpApi. Results include actual provider prices, airlines, itinerary details, and any booking URLs or tokens supplied by SerpApi. Flight comparison does not need provider credentials. `get_airline_details` remains an optional Amadeus Self-Service lookup and requires both `AMADEUS_CLIENT_ID` and `AMADEUS_CLIENT_SECRET`; missing provider credentials disable only the corresponding tools. SerpApi is called through the existing `httpx` dependency, so no additional SDK is needed.
+Set `SERPAPI_KEY` to enable real one-way Google Flights searches through SerpApi. Results include actual provider prices, airlines, itinerary details, and any booking URLs or tokens supplied by SerpApi. Flight comparison does not need provider credentials. `get_airline_details` remains an optional Amadeus Self-Service lookup and requires both `AMADEUS_CLIENT_ID` and `AMADEUS_CLIENT_SECRET`; missing provider credentials disable only the corresponding tools. SerpApi is called through the existing `httpx` dependency, so no additional SDK is needed.
 
 Reports are saved under `generated_reports/` using simple filenames. Existing files are never overwritten. Excel input is a list of rows.
 

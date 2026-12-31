@@ -92,6 +92,7 @@ class TravelTests(unittest.TestCase):
         self.assertEqual(params["departure_id"], "JFK")
         self.assertEqual(params["arrival_id"], "LHR")
         self.assertEqual(params["outbound_date"], "2099-01-01")
+        self.assertEqual(params["type"], 2)
         self.assertEqual(params["api_key"], "test-serpapi-secret")
 
     @patch.object(travel, "load_settings", return_value=Settings(serpapi_key="configured"))

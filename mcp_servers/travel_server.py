@@ -57,7 +57,7 @@ def search_flights(origin: str, destination: str, date: str) -> dict[str, object
         return failure("missing_credentials", "Configure SERPAPI_KEY to enable Google Flights search.")
     data, error = request_json("GET", SERPAPI_URL, params={
         "engine": "google_flights", "departure_id": origin, "arrival_id": destination,
-        "outbound_date": date, "adults": 1, "currency": "USD", "hl": "en", "api_key": key,
+        "outbound_date": date, "type": 2, "adults": 1, "currency": "USD", "hl": "en", "api_key": key,
     })
     if error:
         return _provider_failure(error)
