@@ -470,3 +470,12 @@ Run voice service and planner handoff tests with:
 ```powershell
 python -m unittest tests.test_voice -v
 ```
+
+## Workspace UI
+
+The main workspace and execution monitor use Streamlit (`ui/app.py` and
+`ui/monitor.py`). They run with `python -m streamlit run ui/app.py` and
+`python -m streamlit run ui/monitor.py`. Streamlit is hosted separately from
+the Vercel FastAPI function in `api/index.py`. If the UI must be served from
+Vercel, a React/Next.js frontend would need to be built against the existing
+authenticated API; that framework migration has not been performed.

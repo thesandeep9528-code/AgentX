@@ -2,7 +2,7 @@
 
 import sqlite3
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -13,9 +13,24 @@ from mcp_client.server_manager import SERVER_MODULES
 from monitoring.execution_logger import HistoryStore, elapsed
 from monitoring.task_monitor import TaskMonitor
 
-st.set_page_config(page_title="AgentX Monitor", layout="wide")
-st.title("AgentX execution monitor")
-st.caption("Read-only view of recorded MCP activity.")
+st.set_page_config(page_title="AgentX · Monitor", layout="wide", page_icon="✳")
+st.markdown("""
+<style>
+:root { --ax-line:rgba(151,170,210,.14); --ax-muted:#91a0b8; }
+.stApp { background:radial-gradient(ellipse at 76% 2%,rgba(94,70,180,.17),transparent 31%),#090d18; color:#edf2ff; }
+html,body,[class*="css"] { font-family:'Inter','Segoe UI',sans-serif; }
+h1,h2,h3 { font-family:'Space Grotesk','Segoe UI',sans-serif;letter-spacing:-.035em; }
+.block-container { max-width:1440px;padding-top:1.5rem;padding-bottom:3rem; }
+[data-testid="stVerticalBlockBorderWrapper"],[data-testid="stMetric"] { background:rgba(17,24,39,.8);border:1px solid var(--ax-line);border-radius:16px; }
+[data-testid="stMetric"] { padding:12px 14px; }
+[data-testid="stExpander"] { border-color:var(--ax-line);border-radius:12px;background:rgba(17,24,39,.55); }
+.stButton>button { border-radius:10px;border:1px solid rgba(148,133,255,.3);transition:all .16s ease; }
+.stButton>button:hover { border-color:#65d9ed;box-shadow:0 5px 18px rgba(83,148,203,.2);transform:translateY(-1px); }
+@media (prefers-reduced-motion: reduce) { *,*::before,*::after {transition:none!important;animation:none!important;} }
+</style>
+""", unsafe_allow_html=True)
+st.title("AgentX · Execution monitor")
+st.caption("Recorded MCP activity, task state, and execution details.")
 live = st.toggle("Live updates", value=True)
 store = HistoryStore()
 
@@ -27,7 +42,7 @@ def seconds(value):
 def show_servers():
     st.subheader("MCP servers")
     records = store.servers()
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
     columns = st.columns(len(SERVER_MODULES))
     for column, module in zip(columns, SERVER_MODULES):
         candidates = [row for row in records if row["module"] == module]
@@ -81,7 +96,7 @@ def monitoring_view():
         duration = task.get("duration")
         if duration is None:
             duration = elapsed(task.get("started_at"), task.get("completed_at") or
-                               datetime.now(timezone.utc).isoformat())
+                               datetime.now(UTC).isoformat())
         st.write(task.get("objective", ""))
         a, b, c = st.columns(3)
         a.metric("Status", "Running (recorded)" if task["status"] == "running" else task["status"].title())
