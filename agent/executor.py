@@ -17,7 +17,8 @@ from monitoring.event_manager import EventManager, utc_now
 from monitoring.execution_logger import safe_logger
 from .llm_client import LLMError
 from .planner import Planner, PlanValidationError, is_reference, validate_plan
-from .approval import is_retry_safe, requires_approval
+from .approval import is_retry_safe
+from security.tool_permissions import approval_required, validate_tool_arguments
 from .evaluator import EvaluationError, evaluate_task
 from .self_corrector import SelfCorrector
 from .task_memory import TaskMemory
@@ -109,6 +110,7 @@ class ExecutionEngine:
         self.attempted = {}
         self.research = None
         self.document_llm = None
+        self.owner_id = None
 
     def seed_prior(self, steps):
         for sid, step in steps.items():
@@ -132,15 +134,22 @@ class ExecutionEngine:
         self.events.emit("step.started", task_id, step_id=step_id)
         try:
             arguments = resolve_arguments(step["arguments"], outputs)
+            if (self.owner_id and step["server_name"] == "AgentX Documents"
+                    and step["tool_name"] in {"create_pdf", "create_excel", "save_report",
+                                                "inspect_document", "search_document",
+                                                "extract_document_data", "compare_documents_tool"}):
+                # The authenticated task owner always overrides any model argument.
+                arguments["owner_id"] = self.owner_id
             if self.research and self.research.expected and step["server_name"] == "AgentX Documents" and step["tool_name"] in ("create_pdf", "create_excel"):
                 try:
                     rendered = self.research.deliverable(step["tool_name"])
                 except ValueError as exc:
                     raise ExecutionError(str(exc)) from None
                 arguments = {**arguments, "data" if step["tool_name"] == "create_excel" else "content": rendered}
-            schema = dict(self.registry.get(step["server_name"], step["tool_name"]).input_schema)
-            schema.setdefault("additionalProperties", False)
-            if not Draft202012Validator(schema).is_valid(arguments):
+            tool_info = self.registry.get(step["server_name"], step["tool_name"])
+            try:
+                validate_tool_arguments(tool_info, arguments)
+            except ValueError:
                 raise ExecutionError("Resolved tool arguments do not match the MCP schema.")
             session = self.sessions.get(step["server_name"])
             if session is None:
@@ -150,7 +159,7 @@ class ExecutionEngine:
                 raise ExecutionError("Identical tool call already attempted; reuse its recorded output or change the plan.")
             self.update(state, "running", input_arguments=arguments)
             for attempt in range(1, self.settings.max_tool_retries + 2):
-                if requires_approval(step["server_name"], step["tool_name"]):
+                if approval_required(step["server_name"], step["tool_name"]):
                     if self.approval_handler is None:
                         raise ExecutionError("This action requires explicit user approval.")
                     self.events.emit("approval.requested", task_id, step_id=step_id, status="awaiting_approval")
@@ -402,6 +411,7 @@ async def run_instruction(instruction, registry, sessions, logger, events=None, 
     memory = TaskMemory(logger, task_id)
     engine.research = ResearchEngine(instruction, task_id, memory, events)
     engine.document_llm = planner.llm
+    engine.owner_id = initial_context.get("_agentx_user_id") if isinstance(initial_context, dict) else None
     engine.research.expected = bool(re.search(r"\b(research|investigate|sources|web search|fact.check)\b", instruction, re.I))
     memory.record("objective", {"instruction": instruction})
     if initial_context and initial_context.get("documents"):
@@ -423,8 +433,10 @@ async def run_instruction(instruction, registry, sessions, logger, events=None, 
         offset = max((int(m.group(1)) for sid in prior_steps
                       if (m := re.match(r"i(\d+)_", sid))), default=0)
         for iteration in range(1, settings.max_execution_iterations + 1):
+            public_context = ({key: value for key, value in initial_context.items()
+                              if not str(key).startswith("_agentx_")} if isinstance(initial_context, dict) else initial_context)
             context = {"original_instruction": instruction, "history": compact_history(history),
-                       "previous_context": initial_context, "available_prior_steps": prior_steps,
+                       "previous_context": public_context, "available_prior_steps": prior_steps,
                        "correction": feedback, "research": engine.research.context() if engine.research.expected else None} if history or initial_context or feedback else None
             events.emit("planning.started", task_id, status="planning")
             try:

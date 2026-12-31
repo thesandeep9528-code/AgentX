@@ -35,11 +35,18 @@ async def run_worker(*, once=False, poll_seconds=1):
             await asyncio.sleep(poll_seconds)
             continue
         try:
-            result = await execute_payload(item["payload"], item["task_id"])
-            queue.finish(item["task_id"], result=result)
+            job = asyncio.create_task(execute_payload(item["payload"], item["task_id"]))
+            while not job.done():
+                done, _ = await asyncio.wait({job}, timeout=30)
+                if not done and not queue.renew(item["task_id"], expected_attempt=item["attempts"]):
+                    job.cancel()
+                    raise RuntimeError("Task lease was lost.")
+            result = await job
+            queue.finish(item["task_id"], result=result, expected_attempt=item["attempts"])
         except Exception:
             logger.error("Queued AgentX task failed; task_id=%s", item["task_id"])
-            queue.finish(item["task_id"], error="Task execution failed. Check worker configuration and logs.")
+            queue.finish(item["task_id"], error="Task execution failed. Check worker configuration and logs.",
+                         expected_attempt=item["attempts"])
         if once:
             return
 

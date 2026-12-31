@@ -148,12 +148,12 @@ class MonitoringTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], "completed")
 
     def test_redaction_and_limits(self):
-        with patch("monitoring.event_manager.load_settings", return_value=Settings(openai_api_key="configured-secret")):
+        with patch("monitoring.event_manager.load_settings", return_value=Settings(openai_api_key="test-key")):
             data = redact({"password": "hidden", "nested": {"api_key": "hidden"},
-                           "text": "Bearer abc123 configured-secret", "formatted": '{"token":"hidden"}',
+                           "text": "Bearer abc123 test-key", "formatted": '{"token":"hidden"}',
                            "long": "x" * 5000})
         serialized = json.dumps(data)
-        for secret in ("hidden", "abc123", "configured-secret"):
+        for secret in ("hidden", "abc123", "test-key"):
             self.assertNotIn(secret, serialized)
         self.assertLess(len(data["long"]), 1100)
 

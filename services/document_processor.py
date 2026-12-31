@@ -2,7 +2,6 @@
 
 import csv
 import hashlib
-import io
 import json
 import os
 import re
@@ -45,7 +44,11 @@ def safe_path(task_id, document_id):
     return target
 
 
-def store_upload(task_id, filename, raw):
+def store_upload(task_id, filename, raw, owner_id=None):
+    if (not isinstance(filename, str) or not filename or len(filename) > 255
+            or any(char in filename for char in ("/", "\\", "\x00"))
+            or any(ord(char) < 32 for char in filename)):
+        raise DocumentProcessingError("Invalid upload filename.")
     extension = Path(filename).suffix.lower()
     if extension not in SUPPORTED:
         raise DocumentProcessingError(f"Unsupported file type: {extension or 'unknown'}.")
@@ -56,23 +59,33 @@ def store_upload(task_id, filename, raw):
     if not TASK_PATTERN.fullmatch(str(task_id)):
         raise DocumentProcessingError("Invalid task upload directory.")
     external = _external_storage()
-    directory = ROOT / str(task_id)
+    if owner_id and not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", owner_id):
+        raise DocumentProcessingError("Invalid authenticated owner.")
+    directory = ROOT / owner_id / str(task_id) if owner_id else ROOT / str(task_id)
     path = None
     try:
         if external:
+            if not owner_id:
+                raise DocumentProcessingError("Authenticated file ownership is required.")
+            object_key = f"{owner_id}/{task_id}/{document_id}{extension}"
             with tempfile.NamedTemporaryFile(suffix=extension, delete=False) as handle:
                 path = Path(handle.name)
                 handle.write(raw)
             extract_document(path)
-            external.put("uploads", f"{task_id}/{document_id}{extension}", raw,
+            external.put("uploads", object_key, raw,
                          "application/octet-stream")
             external.put_record("upload_metadata", f"{task_id}/{document_id}",
                                 json.dumps({"filename": Path(filename).name, "extension": extension,
-                                            "size_bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}).encode())
+                                            "size_bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(),
+                                            "owner_id": owner_id}).encode())
         else:
-            if ROOT.is_symlink() or directory.is_symlink():
+            owner_directory = ROOT / owner_id if owner_id else ROOT
+            if ROOT.is_symlink() or owner_directory.is_symlink() or directory.is_symlink():
                 raise DocumentProcessingError("Invalid task upload directory.")
             directory.mkdir(parents=True, exist_ok=True)
+            if (owner_directory.is_symlink() or directory.is_symlink()
+                    or directory.resolve().parent != owner_directory.resolve()):
+                raise DocumentProcessingError("Invalid task upload directory.")
             path = directory / (document_id + extension)
             with path.open("xb") as handle:
                 handle.write(raw)
@@ -254,7 +267,7 @@ def extract_document(path, chunk_size=None, overlap=None):
         raise DocumentProcessingError("Document extraction failed. The file may be corrupt or unsupported.") from None
 
 
-def load_task_document(task_id, document_id):
+def load_task_document(task_id, document_id, owner_id=None):
     if not TASK_PATTERN.fullmatch(str(task_id)) or not ID_PATTERN.fullmatch(str(document_id)):
         raise DocumentProcessingError("Invalid document reference.")
     external = _external_storage()
@@ -264,10 +277,12 @@ def load_task_document(task_id, document_id):
             raise DocumentProcessingError("Document reference is unavailable.")
         try:
             metadata = json.loads(metadata_raw)
+            if not owner_id or metadata.get("owner_id") != owner_id:
+                raise ValueError
             extension = metadata["extension"]
             if extension not in SUPPORTED:
                 raise ValueError
-            stored = external.get("uploads", f"{task_id}/{document_id}{extension}")
+            stored = external.get("uploads", f"{owner_id}/{task_id}/{document_id}{extension}")
             if stored is None:
                 raise ValueError
             with tempfile.NamedTemporaryFile(suffix=extension, delete=False) as handle:
@@ -275,11 +290,15 @@ def load_task_document(task_id, document_id):
                 return Path(handle.name)
         except Exception:
             raise DocumentProcessingError("Document reference is unavailable.") from None
-    directory = ROOT / str(task_id)
-    if ROOT.is_symlink() or directory.is_symlink():
+    if owner_id and not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", owner_id):
+        raise DocumentProcessingError("Invalid authenticated owner.")
+    directory = ROOT / owner_id / str(task_id) if owner_id else ROOT / str(task_id)
+    owner_directory = ROOT / owner_id if owner_id else ROOT
+    if ROOT.is_symlink() or owner_directory.is_symlink() or directory.is_symlink():
         raise DocumentProcessingError("Unsafe document location.")
     try:
-        if directory.resolve().parent != ROOT.resolve():
+        expected_parent = owner_directory.resolve()
+        if directory.resolve().parent != expected_parent:
             raise DocumentProcessingError("Document reference is outside its task.")
     except OSError:
         raise DocumentProcessingError("Document is unavailable.") from None
@@ -291,10 +310,10 @@ def load_task_document(task_id, document_id):
 
 
 @contextmanager
-def task_document_path(task_id, document_id):
+def task_document_path(task_id, document_id, owner_id=None):
     """Yield a local path and remove its ephemeral copy when external storage is used."""
     external = _external_storage()
-    path = load_task_document(task_id, document_id)
+    path = load_task_document(task_id, document_id, owner_id=owner_id)
     try:
         yield path
     finally:

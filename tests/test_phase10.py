@@ -102,7 +102,7 @@ class RemoteMCPProtocolTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(second_data, {"wrapped": {"value": 41}})
 
     async def test_auth_failure_is_safe_and_missing_credentials_are_clear(self):
-        token = "phase10-integration-token"
+        token = "remote-test"
         endpoint = await self._server("Secure Remote", 3, require_token=token)
         config = self.config("Secure Remote", endpoint, auth_env_var="AGENTX_TEST_REMOTE_TOKEN")
         with patch.dict(os.environ, {}, clear=False):
@@ -183,18 +183,19 @@ class Phase10LocalArchitectureTests(unittest.TestCase):
 
         memory = MemoryExternalStorage()
         task_id = "00000000-0000-0000-0000-000000000001"
+        owner_id = "10000000-0000-0000-0000-000000000001"
         with patch("services.storage_interface.create_storage", return_value=memory), \
                 patch.dict(os.environ, {"AGENTX_STORAGE_BACKEND": "postgres_s3", "AGENTX_ENV": "development"}, clear=False):
             from services.document_processor import store_upload, task_document_path
             from mcp_servers.document_server import save_report
-            uploaded = store_upload(task_id, "notes.txt", b"A report stored outside local disk.")
-            key = f"{task_id}/{uploaded['document_id']}.txt"
+            uploaded = store_upload(task_id, "notes.txt", b"A report stored outside local disk.", owner_id=owner_id)
+            key = f"{owner_id}/{task_id}/{uploaded['document_id']}.txt"
             self.assertIn(("uploads", key), memory.objects)
-            with task_document_path(task_id, uploaded["document_id"]) as path:
+            with task_document_path(task_id, uploaded["document_id"], owner_id=owner_id) as path:
                 self.assertEqual(path.read_text(encoding="utf-8-sig"), "A report stored outside local disk.")
-            report = save_report("Stored report", "phase10-storage-proof")
-            self.assertEqual(report["path"], "storage://reports/phase10-storage-proof.txt")
-            self.assertIn(("reports", "phase10-storage-proof.txt"), memory.objects)
+            report = save_report("Stored report", "phase10-storage-proof", owner_id=owner_id)
+            self.assertEqual(report["path"], f"storage://{owner_id}/phase10-storage-proof.txt")
+            self.assertIn(("reports", f"{owner_id}/phase10-storage-proof.txt"), memory.objects)
 
     def test_stateless_api_auth_queue_submission_and_health_startup(self):
         from api import index

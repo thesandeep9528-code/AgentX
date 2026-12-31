@@ -1,6 +1,7 @@
 """Persist execution state and actual MCP invocation records in SQLite."""
 
 import json
+import os
 import sqlite3
 from datetime import datetime
 from pathlib import Path
@@ -23,6 +24,8 @@ def elapsed(start, end):
 
 class ExecutionLogger:
     def __init__(self, path=DEFAULT_DB):
+        if os.getenv("VERCEL") == "1" or os.getenv("AGENTX_ENV") == "production":
+            raise RuntimeError("SQLite execution history is local-only; configure the shared production event store.")
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(path), timeout=5)

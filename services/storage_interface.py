@@ -4,6 +4,7 @@ import os
 import re
 import sqlite3
 from contextlib import contextmanager
+from functools import lru_cache
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
@@ -98,13 +99,18 @@ class PostgresStorage:
         if not database_url or not database_url.startswith(("postgresql://", "postgres://")):
             raise ValueError("A PostgreSQL DATABASE_URL is required.")
         self._database_url = database_url
-
-    def _connect(self):
         try:
-            import psycopg
+            from psycopg_pool import ConnectionPool
         except ImportError:
-            raise RuntimeError("Install psycopg to use PostgreSQL storage.") from None
-        return psycopg.connect(self._database_url, connect_timeout=5)
+            raise RuntimeError("Install psycopg_pool to use PostgreSQL storage.") from None
+        self.pool = ConnectionPool(database_url, min_size=0, max_size=4, timeout=5,
+                                   kwargs={"connect_timeout": 5}, open=False)
+        self.pool.open(wait=False)
+
+    @contextmanager
+    def _connect(self):
+        with self.pool.connection() as db:
+            yield db
 
     def put(self, namespace, key, value, content_type="application/octet-stream"):
         _valid(namespace, key)
@@ -180,6 +186,28 @@ class S3ObjectStorage:
         self.client.delete_object(Bucket=self.bucket, Key=self._key(namespace, key))
         return True
 
+    def presign_get(self, namespace, key, expires_in=300):
+        if not 60 <= int(expires_in) <= 900:
+            raise ValueError("Signed URL expiry must be between 60 and 900 seconds.")
+        object_key = self._key(namespace, key)
+        try:
+            self.client.head_object(Bucket=self.bucket, Key=object_key)
+        except Exception as exc:
+            try:
+                from botocore.exceptions import ClientError
+                if isinstance(exc, ClientError) and exc.response.get("Error", {}).get("Code") in (
+                    "NoSuchKey",
+                    "404",
+                    "NotFound",
+                ):
+                    raise FileNotFoundError from None
+            except ImportError:
+                pass
+            raise
+        return self.client.generate_presigned_url(
+            "get_object", Params={"Bucket": self.bucket, "Key": object_key},
+            ExpiresIn=int(expires_in))
+
     def put_record(self, namespace, key, value):
         self.put(namespace, key, value, "application/json")
 
@@ -225,7 +253,12 @@ def create_storage(*, environ=None, local_path=None):
     if backend == "local":
         return LocalSQLiteStorage(local_path)
     if backend == "postgres_s3":
-        records = PostgresStorage(env.get("DATABASE_URL", ""))
-        objects = S3ObjectStorage(env.get("AGENTX_OBJECT_STORAGE_BUCKET", ""), env.get("AWS_REGION"))
-        return CompositeStorage(records, objects)
+        return _external_storage(env.get("DATABASE_URL", ""),
+                                 env.get("AGENTX_OBJECT_STORAGE_BUCKET", ""), env.get("AWS_REGION"))
     raise ValueError("AGENTX_STORAGE_BACKEND must be local or postgres_s3.")
+
+
+@lru_cache(maxsize=8)
+def _external_storage(database_url, bucket, region):
+    """Reuse bounded PostgreSQL pools and the S3 client in warm workers."""
+    return CompositeStorage(PostgresStorage(database_url), S3ObjectStorage(bucket, region))

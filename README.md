@@ -81,6 +81,28 @@ python -m agent.planner "Calculate the total of 1200, 2500 and 800."
 python -m unittest discover -s tests -v
 ```
 
+## Phase 11 security and deployment readiness
+
+User accounts use scrypt password hashes and opaque database-backed sessions.
+Task history is scoped to the authenticated account. Production task queues,
+session stores, and object storage require PostgreSQL and private S3-compatible
+storage. Unknown remote MCP tools require approval. See
+[`security/SECURITY_AUDIT.md`](security/SECURITY_AUDIT.md) and the deployment
+checklist and Vercel audit under `deployment/`.
+
+Run local checks with
+
+```powershell
+python -m security.security_audit
+python -m deployment.vercel_audit
+python -m unittest discover -s tests -v
+```
+
+The project is not production-ready while no shared history/event store exists, the
+worker/MCP/UI services are not hosted, and the dependency advisory for
+Pillow 13.0.0 remains unresolved. Production task streaming is disabled until
+the shared event store is implemented.
+
 Plans include a generated task ID, status, objective, steps, and clarification questions. A clarification response has no steps. Each step names its server and tool and declares dependencies. Steps at the same dependency depth are marked parallel when there are multiple steps. These markings are planning metadata only.
 
 Dependent arguments can reference a direct dependency using `{"$from_step":"s1","path":"/results"}`. Optional `"format":"json"` describes serialization to text. Optional `"format":"rows","fields":["title","url"]` describes a header row and ordered values from a list of objects. These references are declarative. A future executor must resolve them and validate the resulting arguments before calling a tool. Their actual result values cannot be verified during planning.

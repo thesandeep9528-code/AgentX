@@ -71,3 +71,25 @@ def load_settings() -> Settings:
         document_chunk_overlap=document_chunk_overlap,
         max_document_size_mb=bounded_int("AGENTX_MAX_DOCUMENT_SIZE_MB", 20, 1, 100),
     )
+
+
+def validate_production_settings(settings: Settings | None = None, *, environ=None) -> list[str]:
+    """Return missing production configuration names without revealing values."""
+    env = os.environ if environ is None else environ
+    if env.get("VERCEL") != "1" and env.get("AGENTX_ENV") != "production":
+        return []
+    configured = settings or load_settings()
+    missing = []
+    if not configured.openai_api_key:
+        missing.append("OPENAI_API_KEY")
+    if not env.get("DATABASE_URL", "").startswith(("postgres://", "postgresql://")):
+        missing.append("DATABASE_URL (PostgreSQL URL)")
+    if env.get("AGENTX_QUEUE_BACKEND", "").lower() != "postgres":
+        missing.append("AGENTX_QUEUE_BACKEND=postgres")
+    if env.get("AGENTX_STORAGE_BACKEND", "").lower() != "postgres_s3":
+        missing.append("AGENTX_STORAGE_BACKEND=postgres_s3")
+    if not env.get("AGENTX_OBJECT_STORAGE_BUCKET"):
+        missing.append("AGENTX_OBJECT_STORAGE_BUCKET")
+    if not [item for item in env.get("AGENTX_ALLOWED_ORIGINS", "").split(",") if item.strip()]:
+        missing.append("AGENTX_ALLOWED_ORIGINS")
+    return missing
