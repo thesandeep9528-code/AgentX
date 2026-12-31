@@ -139,6 +139,14 @@ if "requested_job" in st.session_state:
     st.session_state["selected_job"] = st.session_state.pop("requested_job")
 
 
+def toast_once(key, message, icon="ℹ️"):
+    """Show a notice as a dismissible, short-lived toast once per message/session."""
+    state_key = "notice_toast:" + key
+    if st.session_state.get(state_key) != message:
+        st.session_state[state_key] = message
+        st.toast(message, icon=icon)
+
+
 def task_entries():
     jobs = store.jobs()
     legacy = history.tasks()
@@ -255,8 +263,8 @@ if not settings.serpapi_key:
 if not settings.amadeus_client_id or not settings.amadeus_client_secret:
     travel_notices.append("airline lookup needs both Amadeus credentials")
 if travel_notices:
-    st.info("Some travel tools are unavailable: " + "; ".join(travel_notices) +
-            ". Flight comparison and other AgentX tools remain available.")
+    toast_once("travel_availability", "Some travel tools are unavailable: " + "; ".join(travel_notices) +
+               ". Flight comparison and other AgentX tools remain available.", "✈️")
 
 with st.container(border=True):
     st.markdown("<div class='ax-section-title'>What should AgentX work on?</div>", unsafe_allow_html=True)
@@ -423,8 +431,8 @@ def workspace():
                     st.caption("I’ll ask for missing details and show each tool call as it runs.")
             with execution, st.container(border=True):
                 st.markdown("<div class='ax-section-title'>Execution panel</div>", unsafe_allow_html=True)
-                st.info("Your MCP plan and live task activity will appear here after you start a task.")
-                st.caption("No execution activity is shown until a real task starts.")
+                toast_once("empty_execution_panel",
+                           "Your MCP plan and live task activity will appear here after you start a task.")
             return
         job = store.job(selected)
         task = next((item for item in legacy if item["task_id"] == selected), {})
