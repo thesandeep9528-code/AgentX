@@ -294,7 +294,7 @@ def process_result(instruction, result, llm=None):
     response = result.get("summary") or result.get("error") or f"Task status: {status}."
     research_report = result.get("research_report")
     flight_response = render_flight_results(steps)
-    if status == "completed" and flight_response:
+    if status in ("completed", "iteration_limit", "incomplete") and flight_response:
         response = flight_response
         if research_report:
             supported = [f"- {claim['claim']} [{claim['supporting'][0]['url']}]"
@@ -306,8 +306,9 @@ def process_result(instruction, result, llm=None):
             response += "\n\n**Hotels, weather and other sourced findings**\n" + research_text
             if research_report.get("limitations"):
                 response += "\nLimitations: " + " ".join(research_report["limitations"])
-        elif result.get("summary"):
-            response += "\n\n**Trip summary**\n" + str(result["summary"])
+        if result.get("summary"):
+            heading = "**Trip summary**" if status == "completed" else "**Progress and remaining gaps**"
+            response += "\n\n" + heading + "\n" + str(result["summary"])
     elif status == "completed" and research_report:
         response = research_report["executive_summary"] + "\n\n"
         response += "\n".join(f"{c['claim']} [{c['supporting'][0]['url']}]"

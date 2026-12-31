@@ -612,10 +612,18 @@ async def run_instruction(instruction, registry, sessions, logger, events=None, 
             memory.record("correction", {"iteration": iteration, **feedback})
             events.emit("correction.started", task_id, status="replanning", input_summary=feedback)
         else:
-            status = "iteration_limit"
-            response = {"error": "Maximum execution iterations reached.", "steps": history}
-        if status == "iteration_limit":
-            events.emit("iterations.exhausted", task_id, status=status)
+            status = "incomplete"
+            last_assessment = evaluation.model_dump()
+            summary = evaluation.summary.strip() if evaluation.summary else ""
+            if not summary:
+                summary = "AgentX collected partial results but could not verify every requested detail."
+            gaps = list(dict.fromkeys(evaluation.missing_information + evaluation.detected_issues))
+            if gaps:
+                summary += "\n\nStill unverified: " + "; ".join(gaps)
+            response = {"summary": summary, "steps": history, "evaluation": last_assessment,
+                        "incomplete": True, "iteration_limit_reached": True}
+        if response.get("iteration_limit_reached"):
+            events.emit("iterations.exhausted", task_id, status="iteration_limit")
     except (ValueError, LLMError, ExecutionError, EvaluationError) as exc:
         status = "failed"
         response = {"error": str(exc), "steps": history}

@@ -143,6 +143,30 @@ def has_explicit_travel_date(instruction, context=None):
         text, re.I))
 
 
+def compact_model_context(value, field=None, depth=0):
+    """Bound prior tool evidence before sending it back to the planning model."""
+    if depth > 12:
+        return "[context depth limit]"
+    if isinstance(value, str):
+        limit = 1800 if field in {"text", "description", "content", "summary", "snippet"} else 3000
+        return value if len(value) <= limit else value[:limit] + " … [excerpt]"
+    if isinstance(value, dict):
+        result = {}
+        items = list(value.items())
+        for key, item in items[:60]:
+            result[str(key)] = compact_model_context(item, str(key), depth + 1)
+        if len(items) > 60:
+            result["_context_truncated"] = True
+        return result
+    if isinstance(value, (list, tuple)):
+        limit = 5 if field in {"results", "flight_results", "airlines", "matches", "chunks", "flights"} else 12
+        result = [compact_model_context(item, field, depth + 1) for item in value[:limit]]
+        if len(value) > limit:
+            result.append(f"[{len(value) - limit} more items omitted from planning context]")
+        return result
+    return value
+
+
 def check_references(value, dependencies):
     if is_reference(value):
         if (set(value) - {"$from_step", "path", "format", "fields"}
@@ -265,6 +289,16 @@ affordable options that fit. Never ask how much of a stated total budget to spen
 on hotels or another category. If the budget cannot cover every requested item,
 explain the tradeoff and present the closest feasible itinerary without asking
 the user to repeat or divide the budget.
+For budget hotels, do not ask for a hotel style, preferred neighborhood or area;
+choose a reasonably priced, well-connected option and state that default.
+For a multi-day trip with flights, use the supplied departure date and duration
+to plan outbound and return flight searches in opposite directions; state the
+return-date assumption in the final answer. Search hotel prices for the resulting
+stay dates and derive the night's count from those dates. For a total estimate,
+use actual flight offers and sourced lodging/daily-cost figures. Convert currencies
+only with a sourced rate, identify all assumptions, and never add unsupported
+numeric guesses. If a figure cannot be sourced, report a partial estimate and
+name the missing cost instead of repeating already completed searches.
 Reuse completed outputs through a declared dependency on a prior step ID and a
 result reference. Never repeat an identical attempted call. Correct arguments
 only using the user's instructions or observed outputs. Ask for missing values.
@@ -321,9 +355,10 @@ class Planner:
     def plan(self, instruction: str, context=None) -> dict:
         if not instruction.strip() or len(instruction) > 20_000:
             raise ValueError("Instruction must contain 1–20,000 characters.")
-        payload = json.dumps(redact({"instruction": instruction, "max_steps": self.max_steps,
-                              "available_tools": self.registry.list_tools(), "prior_results": context},
-                              bounded=False), default=str)
+        model_context = {"instruction": instruction, "max_steps": self.max_steps,
+                         "available_tools": self.registry.list_tools(), "prior_results": context}
+        model_context = compact_model_context(model_context)
+        payload = json.dumps(redact(model_context, bounded=False), ensure_ascii=False, default=str)
         raw = self.llm.complete_json(SYSTEM_PROMPT, payload)
         raw, budget_question_removed = remove_redundant_budget_questions(raw, instruction, context)
         if budget_question_removed and raw.get("status") == "clarification" and not raw["questions"]:

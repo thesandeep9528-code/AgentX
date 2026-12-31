@@ -100,6 +100,21 @@ class Phase7Tests(unittest.IsolatedAsyncioTestCase):
         raw["steps"][0]["tool_name"] = "unknown"
         self.assertIsNone(corrector.repair_candidate(raw, 10, "task"))
 
+    async def test_02d_unique_discovered_tool_server_name_is_repaired(self):
+        registry = ToolRegistry()
+        registry.register(ToolInfo("AgentX Utilities", "calculate", "Calculate", {
+            "type": "object", "properties": {"expression": {"type": "string"}},
+            "required": ["expression"]}))
+        registry.register(ToolInfo("AgentX Research", "web_search", "Search", {
+            "type": "object", "properties": {"query": {"type": "string"}},
+            "required": ["query"]}))
+        candidate = draft([
+            step("total", "calculate", "AgentX Travel", {"expression": "flight_cost + hotel_cost"}),
+            step("search", "web_search", "AgentX Research", {"query": "budget hotel prices in Dubai"}),
+        ])
+        repaired = SelfCorrector(registry).repair_candidate(candidate, 10, "task")
+        self.assertEqual([item["tool_name"] for item in repaired["steps"]], ["web_search"])
+
     async def test_02a_answered_trip_clarifications_are_not_asked_again(self):
         assessment = Evaluation.model_validate(evaluation(False, [
             "What is your return date from Dubai?",
@@ -109,6 +124,7 @@ class Phase7Tests(unittest.IsolatedAsyncioTestCase):
             "What is the preferred flight option to summarize for total cost?",
             "Can you confirm the total budget in INR 50,000 for the trip, including expenses?",
             "How much of the total budget should I allocate to hotels?",
+            "What preferred type of accommodation or specific areas in Dubai do you want to focus on?",
         ]))
         registry = ToolRegistry()
         registry.register(ToolInfo("AgentX Travel", "search_flights", "Search real flights", {
@@ -223,7 +239,8 @@ class Phase7Tests(unittest.IsolatedAsyncioTestCase):
                            for i in range(3)], [evaluation(False)] * 3)
         result = await run_instruction("Find results", registry, {"AgentX Utilities": session}, self.logger,
             settings=self.settings, planner=Planner(registry, llm))
-        self.assertEqual(result["status"], "iteration_limit")
+        self.assertEqual(result["status"], "incomplete")
+        self.assertTrue(result["iteration_limit_reached"])
         self.assertEqual(len(session.calls), 3)
 
     async def test_06a_provider_auth_failure_stops_without_unrelated_replanning(self):

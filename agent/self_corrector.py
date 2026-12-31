@@ -47,7 +47,9 @@ class SelfCorrector:
             questions = [q for q in questions if not re.search(
                 r"specific hotel|which hotel|hotel choice|accommodation choice|choose a hotel|"
                 r"how much.*(?:hotel|accommodation)|(?:hotel|accommodation).*(?:budget|spend|allocate)|"
-                r"budget.*(?:hotel|accommodation)", q, re.I)]
+                r"budget.*(?:hotel|accommodation)|preferred.*accommodation|accommodation type|"
+                r"hotel style|hotel area|where.*stay|stay.*area|preferred neighborhood|"
+                r"which (?:area|neighborhood)|specific areas?", q, re.I)]
         if has_total_budget(objective, context):
             questions = [q for q in questions if not is_budget_allocation_question(q)]
         if any(tool["server_name"] == "AgentX Travel" and tool["tool_name"] == "search_flights"
@@ -115,7 +117,7 @@ class SelfCorrector:
         return Correction("replan", evaluation.recommended_next_action or "Resolve the recorded issues.", errors=errors)
 
     def repair_candidate(self, candidate, max_steps, task_id, prior_ids=()):
-        """Coerce unambiguous scalar representations only, then validate the whole plan."""
+        """Repair unambiguous server/argument mismatches, then validate the whole plan."""
         if not isinstance(candidate, dict) or not isinstance(candidate.get("steps"), list):
             return None
         import copy
@@ -132,7 +134,17 @@ class SelfCorrector:
                     repaired["steps"].remove(step)
                     changed = True
             for step in repaired["steps"]:
-                schema = self.registry.get(step["server_name"], step["tool_name"]).input_schema
+                try:
+                    tool = self.registry.get(step["server_name"], step["tool_name"])
+                except ValueError:
+                    matches = [item for item in self.registry.list_tools()
+                               if item["tool_name"] == step.get("tool_name")]
+                    if len(matches) != 1:
+                        return None
+                    step["server_name"] = matches[0]["server_name"]
+                    tool = self.registry.get(step["server_name"], step["tool_name"])
+                    changed = True
+                schema = tool.input_schema
                 args = step["arguments"]
                 if not isinstance(args, dict):
                     return None
@@ -151,6 +163,15 @@ class SelfCorrector:
                         args[key] = value.lower() == "true"
                     else:
                         continue
+                    changed = True
+            for step in list(repaired["steps"]):
+                if (step.get("server_name") == "AgentX Utilities" and step.get("tool_name") == "calculate"
+                        and not is_numeric_expression((step.get("arguments") or {}).get("expression"))):
+                    dependents = [other for other in repaired["steps"] if other is not step
+                                  and step.get("step_id") in other.get("depends_on", [])]
+                    if dependents or len(repaired["steps"]) <= 1:
+                        return None
+                    repaired["steps"].remove(step)
                     changed = True
             if changed:
                 return validate_plan(repaired, self.registry, max_steps, task_id, prior_ids)

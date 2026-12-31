@@ -199,6 +199,19 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("USD 403", processed["response"])
         self.assertIn("4h 15m", processed["response"])
 
+    def test_iteration_limited_trip_shows_verified_flights_and_gaps(self):
+        flight = {"step_id": "s1", "server_name": "AgentX Travel", "tool_name": "search_flights",
+            "input_arguments": {"origin": "DEL", "destination": "DXB", "date": "2027-01-02"},
+            "execution_status": "completed", "output_result": {"ok": True, "currency": "USD",
+                "flight_results": [{"price": 403, "currency": "USD", "total_duration": 255,
+                    "flights": [{"airline": "IndiGo", "flight_number": "6E 1461",
+                        "departure_airport": {"id": "DEL", "time": "2027-01-02 07:40"},
+                        "arrival_airport": {"id": "DXB", "time": "2027-01-02 10:25"}}]}]}}
+        processed = process_result("Trip", {"status": "iteration_limit",
+            "summary": "Hotel total could not be verified within collected sources.", "steps": [flight]})
+        self.assertIn("IndiGo (6E 1461)", processed["response"])
+        self.assertIn("Hotel total could not be verified", processed["response"])
+
     def test_store_clarification_context_and_rejection(self):
         with tempfile.TemporaryDirectory() as directory:
             store = ApplicationStore(Path(directory) / "app.sqlite3")

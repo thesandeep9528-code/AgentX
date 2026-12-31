@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 from openai import APIStatusError, RateLimitError
 
 from agent.llm_client import LLMClient, LLMError
-from agent.planner import Planner, check_references, validate_plan
+from agent.planner import Planner, check_references, compact_model_context, validate_plan
 from config import Settings, load_settings
 from mcp_client.server_manager import discover_tools
 
@@ -144,6 +144,17 @@ class PlannerTests(unittest.TestCase):
             "Plan a Dubai trip from Delhi; total budget INR 50,000.")
         self.assertEqual(result["questions"], ["What travel date should I use?"])
         self.assertEqual(llm.complete_json.call_count, 1)
+
+    def test_prior_tool_context_is_bounded_before_openai_request(self):
+        context = {"available_prior_steps": {"s1": {"output_result": {
+            "text": "page text " * 5000,
+            "results": [{"title": f"Hotel {i}", "description": "hotel details " * 500}
+                        for i in range(20)]}}}}
+        compacted = compact_model_context(context)
+        serialized = json.dumps(compacted, ensure_ascii=False)
+        self.assertLess(len(serialized), 25_000)
+        self.assertIn("[excerpt]", serialized)
+        self.assertIn("items omitted", serialized)
 
     def test_flight_date_is_required_and_never_guessed_from_today(self):
         if not self.flight_search_available:

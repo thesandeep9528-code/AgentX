@@ -239,7 +239,10 @@ class ExecutorTests(unittest.IsolatedAsyncioTestCase):
         planner.llm.complete_json.return_value = evaluation(False)
         result = await run_instruction("Test", self.registry, {"test": FakeSession(handler)}, self.logger,
                                        settings=Settings(max_execution_iterations=1), planner=planner)
-        self.assertEqual(result["status"], "iteration_limit")
+        self.assertEqual(result["status"], "incomplete")
+        self.assertTrue(result["iteration_limit_reached"])
+        self.assertIn("partial results", result["summary"])
+        self.assertNotIn("error", result)
         planner.plan.return_value = {"task_id": "unused", "status": "clarification", "objective": "Test",
                                     "steps": [], "questions": ["Which date?"]}
         result = await run_instruction("Test", self.registry, {}, self.logger, planner=planner)

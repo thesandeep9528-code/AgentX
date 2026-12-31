@@ -17,7 +17,7 @@ class Settings:
     amadeus_client_secret: str | None = field(default=None, repr=False)
     model_name: str = "gpt-4.1-mini"
     max_plan_steps: int = 12
-    max_execution_iterations: int = 3
+    max_execution_iterations: int = 5
     tool_timeout_seconds: int = 60
     max_tool_retries: int = 2
     document_chunk_size: int = 4000
@@ -70,7 +70,7 @@ def load_settings() -> Settings:
         amadeus_client_secret=optional_value("AMADEUS_CLIENT_SECRET"),
         model_name=optional_value("MODEL_NAME") or "gpt-4.1-mini",
         max_plan_steps=max_plan_steps,
-        max_execution_iterations=bounded_int("AGENTX_MAX_EXECUTION_ITERATIONS", 3, 1, 20),
+        max_execution_iterations=bounded_int("AGENTX_MAX_EXECUTION_ITERATIONS", 5, 1, 20),
         tool_timeout_seconds=bounded_int("AGENTX_TOOL_TIMEOUT_SECONDS", 60, 1, 3600),
         max_tool_retries=bounded_int("AGENTX_MAX_TOOL_RETRIES", 2, 0, 5),
         document_chunk_size=document_chunk_size,
