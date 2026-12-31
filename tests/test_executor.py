@@ -230,7 +230,10 @@ class RealMCPTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(lambda: path.unlink(missing_ok=True))
         async with connected_servers() as connections:
             self.assertFalse(connections.errors)
-            expected_tools = 16 if "AgentX Travel" in connections.sessions else 13
+            from config import load_settings
+            settings = load_settings()
+            expected_tools = (14 + bool(settings.serpapi_key) +
+                              bool(settings.amadeus_client_id and settings.amadeus_client_secret))
             self.assertEqual(len(connections.registry.list_tools()), expected_tools)
             p = plan([step("a", "calculate", "AgentX Utilities", {"expression": "1200 + 2500 + 800"}),
                       step("b", "create_pdf", "AgentX Documents", {
@@ -259,12 +262,14 @@ class RealMCPTests(unittest.IsolatedAsyncioTestCase):
         async with connected_servers() as connections:
             self.assertFalse(connections.errors)
             from config import load_settings
-            has_amadeus = bool(load_settings().amadeus_client_id and load_settings().amadeus_client_secret)
-            if not has_amadeus:
+            settings = load_settings()
+            travel_tools = {tool["tool_name"] for tool in connections.registry.list_tools()
+                            if tool["server_name"] == "AgentX Travel"}
+            if not settings.serpapi_key:
+                self.assertNotIn("search_flights", travel_tools)
+            if not (settings.amadeus_client_id and settings.amadeus_client_secret):
                 self.assertIn("travel_server", connections.unavailable)
-                self.assertNotIn("AgentX Travel", connections.sessions)
-                self.assertFalse(any(tool["server_name"] == "AgentX Travel"
-                                     for tool in connections.registry.list_tools()))
+                self.assertNotIn("get_airline_details", travel_tools)
             sessions = dict(connections.sessions)
             sessions["AgentX Research"] = FakeSession(research)
             engine = ExecutionEngine(connections.registry, sessions, logger)

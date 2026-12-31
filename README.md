@@ -72,7 +72,7 @@ python -m mcp_servers.utility_server
 
 Set `TAVILY_API_KEY` for Tavily search, or `WEB_SEARCH_API_KEY` for a [Brave Search API](https://api-dashboard.search.brave.com/documentation/services/web-search) key. Tavily is preferred when both are configured. Webpage extraction accepts public HTTPS URLs. Summaries use the first three sentences of supplied text.
 
-Set both `AMADEUS_CLIENT_ID` and `AMADEUS_CLIENT_SECRET` to enable [Amadeus Self-Service](https://developers.amadeus.com/) travel tools. Travel uses the Amadeus test endpoint, whose inventory may be limited. Search returns provider offers for one adult. Airline lookup accepts a two-character IATA code. Without both credentials, AgentX skips travel-tool discovery and clearly marks travel unavailable; other MCP servers remain active.
+Set `SERPAPI_KEY` to enable real Google Flights searches through SerpApi. Results include actual provider prices, airlines, itinerary details, and any booking URLs or tokens supplied by SerpApi. Flight comparison does not need provider credentials. `get_airline_details` remains an optional Amadeus Self-Service lookup and requires both `AMADEUS_CLIENT_ID` and `AMADEUS_CLIENT_SECRET`; missing provider credentials disable only the corresponding tools. SerpApi is called through the existing `httpx` dependency, so no additional SDK is needed.
 
 Reports are saved under `generated_reports/` using simple filenames. Existing files are never overwritten. Excel input is a list of rows.
 
@@ -178,7 +178,7 @@ Copy-Item .env.example .env
 python -m streamlit run ui/app.py
 ```
 
-Skip the copy command if `.env` already exists. Set `OPENAI_API_KEY` privately before submitting a task. Web search accepts `TAVILY_API_KEY` or `WEB_SEARCH_API_KEY` (Brave Search). Flight searches require the two Amadeus credentials.
+Skip the copy command if `.env` already exists. Set `OPENAI_API_KEY` privately before submitting a task. Web search accepts `TAVILY_API_KEY` or `WEB_SEARCH_API_KEY` (Brave Search). Flight search uses `SERPAPI_KEY`; Amadeus credentials remain optional for airline details.
 
 The interface submits a durable SQLite job and starts a separate worker. The worker discovers MCP tools, plans and validates steps, executes calls through stdio, and processes the recorded results. The interface reads the execution journal for progress and displays verified report downloads. Closing the browser leaves the worker running while the machine remains available. A worker or machine interruption can leave a stale job requiring a new submission.
 

@@ -12,6 +12,7 @@ class Settings:
     openai_api_key: str | None = field(default=None, repr=False)
     web_search_api_key: str | None = field(default=None, repr=False)
     tavily_api_key: str | None = field(default=None, repr=False)
+    serpapi_key: str | None = field(default=None, repr=False)
     amadeus_client_id: str | None = field(default=None, repr=False)
     amadeus_client_secret: str | None = field(default=None, repr=False)
     model_name: str = "gpt-4.1-mini"
@@ -29,6 +30,7 @@ class Settings:
             "OPENAI_API_KEY": bool(self.openai_api_key),
             "WEB_SEARCH_API_KEY": bool(self.web_search_api_key),
             "TAVILY_API_KEY": bool(self.tavily_api_key),
+            "SERPAPI_KEY": bool(self.serpapi_key),
             "AMADEUS_CLIENT_ID": bool(self.amadeus_client_id),
             "AMADEUS_CLIENT_SECRET": bool(self.amadeus_client_secret),
         }
@@ -63,6 +65,7 @@ def load_settings() -> Settings:
         openai_api_key=optional_value("OPENAI_API_KEY"),
         web_search_api_key=optional_value("WEB_SEARCH_API_KEY"),
         tavily_api_key=optional_value("TAVILY_API_KEY"),
+        serpapi_key=optional_value("SERPAPI_KEY"),
         amadeus_client_id=optional_value("AMADEUS_CLIENT_ID"),
         amadeus_client_secret=optional_value("AMADEUS_CLIENT_SECRET"),
         model_name=optional_value("MODEL_NAME") or "gpt-4.1-mini",

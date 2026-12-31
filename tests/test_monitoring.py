@@ -90,8 +90,15 @@ class MonitoringTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(view["steps"]["c"]["depends_on"], ["a", "b"])
                 servers = store.servers()
                 travel = next(s for s in servers if s["module"] == "travel_server")
-                self.assertEqual(travel["status"], "disabled")
-                self.assertIn("Amadeus credentials", travel["error_message"])
+                self.assertEqual(travel["status"], "disconnected")
+                from config import load_settings
+                settings = load_settings()
+                disabled_messages = [event["error_message"]
+                                     for event in store.server_errors("travel_server")]
+                if not settings.serpapi_key:
+                    self.assertTrue(any("SERPAPI_KEY" in message for message in disabled_messages))
+                if not (settings.amadeus_client_id and settings.amadeus_client_secret):
+                    self.assertTrue(any("Amadeus credentials" in message for message in disabled_messages))
                 self.assertTrue(all(s["status"] == "disconnected" for s in servers
                                     if s["module"] != "travel_server"))
             finally:

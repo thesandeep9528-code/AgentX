@@ -1,6 +1,12 @@
 """Shared result and HTTP helpers for the MCP servers."""
 
+import logging
+
 import httpx
+
+# SerpApi authenticates with an API-key query parameter. httpx logs the full
+# request URL at INFO, so suppress those request logs before any provider call.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 def success(**data):

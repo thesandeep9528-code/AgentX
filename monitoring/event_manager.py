@@ -26,7 +26,7 @@ def redact(value, depth=0, secrets=None, bounded=True):
     if secrets is None:
         settings = load_settings()
         secrets = (settings.openai_api_key, settings.web_search_api_key,
-                   settings.tavily_api_key, settings.amadeus_client_id,
+                   settings.tavily_api_key, settings.serpapi_key, settings.amadeus_client_id,
                    settings.amadeus_client_secret)
     if depth > (5 if bounded else 30):
         return "[truncated]"

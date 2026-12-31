@@ -63,15 +63,6 @@ async def connected_servers(modules=None, events=None, *, remote_configs=None, i
     async with AsyncExitStack() as stack:
         for module in local_modules:
             info = {"connection_id": str(uuid.uuid4()), "module": module, "server_name": module}
-            if module == "travel_server":
-                settings = load_settings()
-                if not settings.amadeus_client_id or not settings.amadeus_client_secret:
-                    message = "Travel functionality unavailable: configure both Amadeus credentials to enable flight and airline tools."
-                    info["server_name"] = "AgentX Travel"
-                    unavailable[module] = message
-                    registry.mark_server_available("AgentX Travel", False)
-                    report("server.disabled", info, "disabled", error_message=message, tools=[])
-                    continue
             params = StdioServerParameters(command=sys.executable,
                 args=["-m", f"mcp_servers.{module}"], cwd=str(ROOT))
             for attempt in range(2 if events else 1):
@@ -86,15 +77,32 @@ async def connected_servers(modules=None, events=None, *, remote_configs=None, i
                     candidate = ToolRegistry()
                     for tool in tools:
                         candidate.register(tool)
-                    for tool in tools:
+
+                    server_tools = tools
+                    disabled_tools = {}
+                    if module == "travel_server":
+                        settings = load_settings()
+                        if not settings.serpapi_key:
+                            disabled_tools["search_flights"] = "Google Flights search is unavailable: configure SERPAPI_KEY."
+                        if not settings.amadeus_client_id or not settings.amadeus_client_secret:
+                            disabled_tools["get_airline_details"] = (
+                                "Airline lookup is unavailable: configure both Amadeus credentials.")
+                        server_tools = [tool for tool in tools if tool.name not in disabled_tools]
+                        if disabled_tools:
+                            unavailable[module] = "; ".join(disabled_tools.values())
+
+                    for tool in server_tools:
                         registry.register(tool)
                     registry.mark_server_available(name, True)
                     names.add(name)
                     sessions[name] = session
                     info["server_name"] = name
                     connection_info[name] = info
-                    report("server.connected", info, "connected", tools=[t.name for t in tools],
+                    report("server.connected", info, "connected", tools=[t.name for t in server_tools],
                            last_interaction=utc_now())
+                    if disabled_tools:
+                        report("server.tools_disabled", info, "connected", tools=[t.name for t in server_tools],
+                               unavailable_tools=disabled_tools, error_message="; ".join(disabled_tools.values()))
                     break
                 except Exception:
                     errors[module] = "MCP server connection or discovery failed."

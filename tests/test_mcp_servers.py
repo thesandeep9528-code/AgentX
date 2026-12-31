@@ -18,6 +18,7 @@ from mcp_servers import document_server as documents
 from mcp_servers import research_server as research
 from mcp_servers import travel_server as travel
 from mcp_servers import utility_server as utility
+from mcp_servers import common
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -67,15 +68,47 @@ class TravelTests(unittest.TestCase):
         self.assertFalse(travel.search_flights("JFK", "LHR", "2028-02-30")["ok"])
         offers = [{"price": {"total": "20", "currency": "USD"}}, {"price": {"total": "10", "currency": "USD"}}]
         self.assertEqual(travel.compare_flights(offers)["comparisons"]["USD"][0], offers[1])
+        google_offers = [{"price": 200, "currency": "USD"}, {"price": 100, "currency": "USD"}]
+        self.assertEqual(travel.compare_flights(google_offers)["comparisons"]["USD"][0], google_offers[1])
         self.assertFalse(travel.compare_flights([{"price": {"total": "NaN", "currency": "USD"}}])["ok"])
         self.assertFalse(travel.get_airline_details("invalid")["ok"])
 
-    @patch.object(travel, "load_settings", return_value=Settings(amadeus_client_id="test", amadeus_client_secret="test"))
+    @patch.object(travel, "load_settings", return_value=Settings(serpapi_key="test-serpapi-secret"))
     @patch.object(travel, "request_json")
-    def test_amadeus_requests(self, request, _):
-        request.side_effect = [({"access_token": "test"}, None), ({"data": [{"id": "1"}]}, None)]
-        self.assertEqual(travel.search_flights("JFK", "LHR", "2099-01-01")["flight_results"], [{"id": "1"}])
-        self.assertIn("/v2/shopping/flight-offers", request.call_args.args[1])
+    def test_serpapi_requests_and_real_result_fields(self, request, _):
+        request.return_value = ({"search_parameters": {"currency": "USD"},
+            "best_flights": [{"price": 420, "airline_logo": "https://example.org/logo.png",
+                "flights": [{"airline": "Example Air"}],
+                "booking_options": [{"booking_url": "https://example.org/book"}]}],
+            "other_flights": []}, None)
+        result = travel.search_flights("JFK", "LHR", "2099-01-01")
+        self.assertEqual(result["flight_results"][0]["price"], 420)
+        self.assertEqual(result["flight_results"][0]["flights"][0]["airline"], "Example Air")
+        self.assertEqual(result["flight_results"][0]["booking_options"][0]["booking_url"],
+                         "https://example.org/book")
+        self.assertEqual(request.call_args.args[:2], ("GET", travel.SERPAPI_URL))
+        params = request.call_args.kwargs["params"]
+        self.assertEqual(params["engine"], "google_flights")
+        self.assertEqual(params["departure_id"], "JFK")
+        self.assertEqual(params["arrival_id"], "LHR")
+        self.assertEqual(params["outbound_date"], "2099-01-01")
+        self.assertEqual(params["api_key"], "test-serpapi-secret")
+
+    @patch.object(travel, "load_settings", return_value=Settings(serpapi_key="configured"))
+    @patch.object(travel, "request_json", return_value=(None, {
+        "ok": False, "error": {"code": "http_error", "message": "Provider returned HTTP 429."}}))
+    def test_serpapi_limit_error_is_safe(self, _request, _settings):
+        result = travel.search_flights("JFK", "LHR", "2099-01-01")
+        self.assertEqual(result["error"]["code"], "rate_limited")
+        self.assertNotIn("configured", str(result))
+
+    @patch.object(travel, "load_settings", return_value=Settings(amadeus_client_id="client",
+                                                                  amadeus_client_secret="secret"))
+    @patch.object(travel, "request_json")
+    def test_amadeus_airline_lookup_remains_optional(self, request, _):
+        request.side_effect = [({"access_token": "token"}, None), ({"data": [{"iataCode": "BA"}]}, None)]
+        self.assertEqual(travel.get_airline_details("BA")["airlines"][0]["iataCode"], "BA")
+        self.assertIn("/v1/reference-data/airlines", request.call_args.args[1])
 
 
 class DocumentTests(unittest.TestCase):
@@ -112,20 +145,26 @@ class UtilityTests(unittest.TestCase):
         self.assertIn("date", utility.get_current_date())
         self.assertIn('"a": 1', utility.format_data({"a": 1})["formatted"])
 
+    def test_http_client_does_not_log_serpapi_request_urls(self):
+        self.assertGreaterEqual(common.logging.getLogger("httpx").getEffectiveLevel(),
+                                common.logging.WARNING)
+
 
 class OptionalTravelDiscoveryTests(unittest.IsolatedAsyncioTestCase):
-    async def test_missing_amadeus_disables_only_travel(self):
+    async def test_missing_provider_credentials_disables_only_dependent_tools(self):
         with patch("mcp_client.server_manager.load_settings", return_value=Settings()):
             async with connected_servers() as connections:
                 self.assertFalse(connections.errors)
                 self.assertIn("travel_server", connections.unavailable)
+                self.assertIn("SERPAPI_KEY", connections.unavailable["travel_server"])
                 self.assertIn("Amadeus credentials", connections.unavailable["travel_server"])
-                self.assertNotIn("AgentX Travel", connections.sessions)
+                self.assertIn("AgentX Travel", connections.sessions)
                 self.assertEqual(set(connections.sessions), {
-                    "AgentX Research", "AgentX Documents", "AgentX Utilities"})
+                    "AgentX Research", "AgentX Documents", "AgentX Utilities", "AgentX Travel"})
                 listed = connections.registry.list_tools()
-                self.assertEqual(len(listed), 13)
-                self.assertNotIn("AgentX Travel", {tool["server_name"] for tool in listed})
+                self.assertEqual(len(listed), 14)
+                self.assertEqual({tool["tool_name"] for tool in listed
+                                  if tool["server_name"] == "AgentX Travel"}, {"compare_flights"})
 
 
 class ProtocolTests(unittest.IsolatedAsyncioTestCase):
@@ -157,7 +196,7 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
         for name, expected in tools.items():
             with self.subTest(server=name):
                 env = dict(os.environ)
-                for key in ("WEB_SEARCH_API_KEY", "TAVILY_API_KEY",
+                for key in ("WEB_SEARCH_API_KEY", "TAVILY_API_KEY", "SERPAPI_KEY",
                             "AMADEUS_CLIENT_ID", "AMADEUS_CLIENT_SECRET"):
                     env[key] = ""
                 params = StdioServerParameters(command=sys.executable,

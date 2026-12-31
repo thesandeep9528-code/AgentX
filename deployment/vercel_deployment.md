@@ -57,7 +57,7 @@ blocked until a shared PostgreSQL event/history implementation is available.
 Set only variables needed by enabled features and services:
 
 - Model and providers: `OPENAI_API_KEY`, `MODEL_NAME`, `TAVILY_API_KEY`,
-  `WEB_SEARCH_API_KEY`,
+  `WEB_SEARCH_API_KEY`, `SERPAPI_KEY`,
   `AMADEUS_CLIENT_ID`, `AMADEUS_CLIENT_SECRET`.
 - Runtime policy: `AGENTX_ENV`, `AGENTX_ALLOWED_ORIGINS`,
   `AGENTX_MAX_PLAN_STEPS`, `AGENTX_MAX_EXECUTION_ITERATIONS`,

@@ -245,8 +245,14 @@ with top_settings.popover("⚙ Settings", use_container_width=True):
 settings = load_settings()
 if not settings.openai_api_key:
     st.warning("Add OPENAI_API_KEY in your private .env file to run natural-language tasks and voice services.")
+travel_notices = []
+if not settings.serpapi_key:
+    travel_notices.append("Google Flights search needs SERPAPI_KEY")
 if not settings.amadeus_client_id or not settings.amadeus_client_secret:
-    st.info("Travel is unavailable because Amadeus credentials are not configured. Other AgentX tools remain available.")
+    travel_notices.append("airline lookup needs both Amadeus credentials")
+if travel_notices:
+    st.info("Some travel tools are unavailable: " + "; ".join(travel_notices) +
+            ". Flight comparison and other AgentX tools remain available.")
 
 with st.container(border=True):
     st.markdown("<div class='ax-section-title'>What should AgentX work on?</div>", unsafe_allow_html=True)

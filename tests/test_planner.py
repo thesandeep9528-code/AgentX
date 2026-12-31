@@ -58,14 +58,14 @@ class PlannerTests(unittest.TestCase):
             raise AssertionError(discovery.errors)
         cls.registry = discovery.registry
         cls.tool_count = len(cls.registry.list_tools())
-        cls.travel_available = any(tool["server_name"] == "AgentX Travel"
-                                   for tool in cls.registry.list_tools())
+        cls.flight_search_available = any(tool["tool_name"] == "search_flights"
+                                          for tool in cls.registry.list_tools())
 
     def test_real_discovery_and_examples(self):
-        self.assertIn(len(self.registry.list_tools()), (13, 16))
+        self.assertIn(len(self.registry.list_tools()), (14, 15, 16))
         for instruction, draft in EXAMPLES:
             with self.subTest(instruction=instruction):
-                if instruction.startswith("Find flights") and not self.travel_available:
+                if instruction.startswith("Find flights") and not self.flight_search_available:
                     self.assertNotIn("search_flights", {tool["tool_name"] for tool in self.registry.list_tools()})
                     continue
                 llm = MagicMock()
