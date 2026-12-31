@@ -159,7 +159,12 @@ def compact_model_context(value, field=None, depth=0):
             result["_context_truncated"] = True
         return result
     if isinstance(value, (list, tuple)):
-        limit = 5 if field in {"results", "flight_results", "airlines", "matches", "chunks", "flights"} else 12
+        if field == "available_tools":
+            limit = 100
+        elif field in {"results", "flight_results", "airlines", "matches", "chunks", "flights"}:
+            limit = 5
+        else:
+            limit = 12
         result = [compact_model_context(item, field, depth + 1) for item in value[:limit]]
         if len(value) > limit:
             result.append(f"[{len(value) - limit} more items omitted from planning context]")
