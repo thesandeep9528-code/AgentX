@@ -460,11 +460,11 @@ python -m unittest tests.test_memory -v
 The main Streamlit app offers one-shot browser speech recognition when the
 browser supports the Web Speech API. Select **Start voice input**, speak, then
 review or edit the transcript in the normal task instruction field before
-running it through the existing AgentX pipeline. Stop recording at any time and
-retry after microphone permission or recognition errors. Browser recognition
-support and its speech service vary by browser; use the recorded-audio fallback
-when unavailable. That fallback transcribes through the existing OpenAI
-credential (`OPENAI_API_KEY`).
+running it through the existing AgentX pipeline. If the browser speech service
+cannot connect, the same recording falls back to transcription through the
+existing OpenAI credential (`OPENAI_API_KEY`); stop recording to submit the
+audio. A separate recorded-audio fallback is also available. Stop and retry
+controls and microphone error messages are included.
 
 Completed assistant responses have an optional **Speak response** button using
 the browser's SpeechSynthesis API. This voice playback does not call an external

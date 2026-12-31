@@ -1,5 +1,7 @@
 """Helpers for browser-native voice capture and playback."""
 
+import base64
+import binascii
 from html import escape
 
 
@@ -34,6 +36,39 @@ def browser_voice_error(event, session_state):
         return None
     session_state["browser_voice_error_id"] = event_id
     return message[:500]
+
+
+def consume_browser_audio_fallback(event, session_state):
+    """Decode one browser-recorded audio fallback event, once per event ID.
+
+    Returns ``(audio_bytes, filename, error_message)``. Events that are not
+    browser audio fallbacks return three ``None`` values.
+    """
+    if not isinstance(event, dict) or event.get("type") != "audio_fallback":
+        return None, None, None
+    event_id = event.get("event_id")
+    if not isinstance(event_id, str) or not event_id:
+        return None, None, "The browser returned an invalid audio recording. Please retry."
+    if session_state.get("browser_voice_audio_event_id") == event_id:
+        return None, None, None
+    session_state["browser_voice_audio_event_id"] = event_id
+
+    encoded = event.get("audio_base64")
+    mime = event.get("mime_type", "audio/webm")
+    extensions = {"audio/webm": "webm", "audio/ogg": "ogg", "audio/mp4": "mp4",
+                  "audio/wav": "wav", "audio/x-wav": "wav"}
+    extension = extensions.get(mime)
+    if not extension:
+        return None, None, "The browser returned an unsupported audio format. Please retry."
+    if not isinstance(encoded, str) or not encoded or len(encoded) > 12 * 1024 * 1024:
+        return None, None, "The browser audio recording was empty or too large. Please retry."
+    try:
+        audio = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError):
+        return None, None, "The browser audio recording could not be read. Please retry."
+    if not audio or len(audio) > 8 * 1024 * 1024:
+        return None, None, "The browser audio recording was empty or too large. Please retry."
+    return audio, f"voice-input.{extension}", None
 
 
 def speech_button_html(text):

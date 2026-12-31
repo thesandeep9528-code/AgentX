@@ -32,6 +32,10 @@
     let recording = false;
     let gotResult = false;
     let sentError = false;
+    let fallbackMode = false;
+    let mediaRecorder = null;
+    let mediaStream = null;
+    let audioChunks = [];
 
     function setStatus(message, kind = "") {
       status.textContent = message;
@@ -53,19 +57,107 @@
       send({ type: "error", event_id: String(Date.now()) + Math.random(), code, message });
     }
 
-    button.addEventListener("click", () => {
-      if (recording && recognition) {
-        setStatus("Stopping microphone…");
-        recognition.stop();
-        return;
+    function releaseAudioStream() {
+      if (mediaStream) mediaStream.getTracks().forEach(track => track.stop());
+      mediaStream = null;
+      mediaRecorder = null;
+      audioChunks = [];
+    }
+
+    async function startAudioCapture() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) return false;
+      try {
+        mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const preferred = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"];
+        const mimeType = preferred.find(type => MediaRecorder.isTypeSupported(type));
+        mediaRecorder = mimeType ? new MediaRecorder(mediaStream, { mimeType }) : new MediaRecorder(mediaStream);
+        audioChunks = [];
+        mediaRecorder.ondataavailable = event => {
+          if (event.data && event.data.size) audioChunks.push(event.data);
+        };
+        mediaRecorder.onerror = () => {
+          setStatus("Audio capture failed. Check microphone permission and retry.", "error");
+        };
+        mediaRecorder.onstop = () => {
+          const recorder = mediaRecorder;
+          const blob = new Blob(audioChunks, { type: recorder && recorder.mimeType || "audio/webm" });
+          if (fallbackMode && blob.size) {
+            if (blob.size > 8 * 1024 * 1024) {
+              setStatus("Recording is too large. Keep it under one minute and retry.", "error");
+              releaseAudioStream();
+              return;
+            }
+            setStatus("Transcribing with OpenAI…", "active");
+            const reader = new FileReader();
+            reader.onload = () => {
+              const encoded = String(reader.result || "").split(",", 2)[1];
+              if (!encoded) {
+                sendError("audio-read-failed", "Could not read the recording. Please retry.");
+              } else {
+                send({ type: "audio_fallback", event_id: String(Date.now()) + Math.random(),
+                  mime_type: blob.type.split(";", 1)[0] || "audio/webm", audio_base64: encoded });
+              }
+              releaseAudioStream();
+            };
+            reader.onerror = () => {
+              sendError("audio-read-failed", "Could not read the recording. Please retry.");
+              releaseAudioStream();
+            };
+            reader.readAsDataURL(blob);
+          } else {
+            releaseAudioStream();
+          }
+        };
+        mediaRecorder.start(250);
+        return true;
+      } catch (error) {
+        releaseAudioStream();
+        return false;
       }
-      if (!Recognition) {
-        sendError("unsupported", "Browser speech recognition is unavailable here. Use the recorded-audio fallback below.");
+    }
+
+    function stopAudioCapture(useFallback) {
+      fallbackMode = !!useFallback;
+      if (mediaRecorder && mediaRecorder.state !== "inactive") {
+        mediaRecorder.stop();
+      } else {
+        releaseAudioStream();
+      }
+    }
+
+    button.addEventListener("click", async () => {
+      if (recording) {
+        if (fallbackMode) {
+          recording = false;
+          button.textContent = "🎙 Start voice input";
+          setStatus("Sending recording for transcription…", "active");
+          stopAudioCapture(true);
+        } else if (recognition) {
+          setStatus("Stopping microphone…");
+          recognition.stop();
+          stopAudioCapture(false);
+        }
         return;
       }
       gotResult = false;
       sentError = false;
+      fallbackMode = false;
+      recording = true;
+      button.textContent = "■ Stop recording";
+      setStatus("Preparing microphone…", "active");
       try {
+        const audioCaptureReady = await startAudioCapture();
+        if (!Recognition) {
+          if (!audioCaptureReady) {
+            recording = false;
+            button.textContent = "🎙 Start voice input";
+            sendError("unsupported", "Browser speech recognition and microphone recording are unavailable. Check browser permissions or use the recorded-audio fallback below.");
+            return;
+          }
+          fallbackMode = true;
+          setStatus("Browser recognition is unavailable. Speak, then stop to transcribe with your existing OpenAI key.", "active");
+          return;
+        }
         recognition = new Recognition();
         recognition.lang = navigator.language || "en-US";
         recognition.continuous = false;
@@ -83,6 +175,7 @@
             .join(" ").trim();
           if (!transcript) return;
           gotResult = true;
+          stopAudioCapture(false);
           setStatus("Transcript captured. Review it in the task input below.", "active");
           send({ type: "transcript", event_id: String(Date.now()) + Math.random(), text: transcript });
         };
@@ -93,11 +186,22 @@
             "service-not-allowed": "The browser speech service is blocked. Check browser permissions or use the recorded-audio fallback.",
             "audio-capture": "No microphone was found. Connect a microphone or use the recorded-audio fallback.",
             "no-speech": "No speech was recognized. Try again and speak after recording starts.",
-            "network": "Browser speech recognition could not connect. Use the recorded-audio fallback if OpenAI is configured."
+            "network": "Browser speech recognition could not connect. Speak now, then stop recording to transcribe with your existing OpenAI key."
           };
-          sendError(code, messages[code] || "Voice input failed. Check microphone permission and retry.");
+          if (code === "network" && mediaRecorder && mediaRecorder.state === "recording") {
+            fallbackMode = true;
+            setStatus(messages[code], "active");
+          } else {
+            sendError(code, messages[code] || "Voice input failed. Check microphone permission and retry.");
+            stopAudioCapture(false);
+          }
         };
         recognition.onend = () => {
+          if (fallbackMode && mediaRecorder && mediaRecorder.state === "recording") {
+            recording = true;
+            button.textContent = "■ Stop and transcribe";
+            return;
+          }
           recording = false;
           button.textContent = "🎙 Start voice input";
           if (!gotResult && !sentError) {
@@ -108,6 +212,7 @@
       } catch (error) {
         recording = false;
         button.textContent = "🎙 Start voice input";
+        stopAudioCapture(false);
         sendError("start-failed", "Could not start microphone input. Check browser permission and retry.");
       }
     });

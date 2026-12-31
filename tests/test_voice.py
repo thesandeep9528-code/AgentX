@@ -1,6 +1,7 @@
 """Voice service and planner handoff tests with mocked OpenAI responses."""
 
 import json
+import base64
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -8,7 +9,8 @@ from unittest.mock import MagicMock, patch
 from agent.planner import Planner
 from config import Settings
 from mcp_client.tool_registry import ToolInfo, ToolRegistry
-from services.browser_voice import accept_browser_voice_event, browser_voice_error, speech_button_html
+from services.browser_voice import (accept_browser_voice_event, browser_voice_error,
+                                    consume_browser_audio_fallback, speech_button_html)
 from services.voice_service import VoiceService, VoiceServiceError
 
 
@@ -89,6 +91,25 @@ class BrowserVoiceTests(unittest.TestCase):
         self.assertEqual(browser_voice_error(event, state), event["message"])
         self.assertIsNone(browser_voice_error(event, state))
 
+    def test_browser_audio_fallback_is_decoded_once(self):
+        state = {}
+        raw_audio = b"captured browser audio"
+        event = {"type": "audio_fallback", "event_id": "audio-1",
+                 "mime_type": "audio/webm", "audio_base64": base64.b64encode(raw_audio).decode("ascii")}
+        audio, filename, error = consume_browser_audio_fallback(event, state)
+        self.assertEqual(audio, raw_audio)
+        self.assertEqual(filename, "voice-input.webm")
+        self.assertIsNone(error)
+        self.assertEqual(consume_browser_audio_fallback(event, state), (None, None, None))
+
+    def test_browser_audio_fallback_rejects_invalid_payloads(self):
+        audio, filename, error = consume_browser_audio_fallback(
+            {"type": "audio_fallback", "event_id": "audio-bad", "mime_type": "audio/webm",
+             "audio_base64": "not-base64!"}, {})
+        self.assertIsNone(audio)
+        self.assertIsNone(filename)
+        self.assertIn("could not be read", error)
+
     def test_speech_html_escapes_response_text_and_has_stop_control(self):
         markup = speech_button_html('<script>alert("x")</script>')
         self.assertIn("&lt;script&gt;", markup)
@@ -100,8 +121,8 @@ class BrowserVoiceTests(unittest.TestCase):
         from pathlib import Path
         component = Path(__file__).parents[1] / "ui" / "components" / "voice_input" / "index.html"
         source = component.read_text(encoding="utf-8")
-        for token in ("SpeechRecognition", "webkitSpeechRecognition", "not-allowed",
-                      "Stop recording", "streamlit:setComponentValue"):
+        for token in ("SpeechRecognition", "webkitSpeechRecognition", "MediaRecorder", "not-allowed",
+                      "audio_fallback", "Stop recording", "streamlit:setComponentValue"):
             self.assertIn(token, source)
 
 

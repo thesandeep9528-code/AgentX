@@ -20,7 +20,8 @@ from monitoring.event_manager import EventManager
 from monitoring.execution_logger import ExecutionLogger, HistoryStore, elapsed
 from monitoring.task_monitor import TaskMonitor
 from services.application_store import ApplicationStore
-from services.browser_voice import accept_browser_voice_event, browser_voice_error, speech_button_html
+from services.browser_voice import (accept_browser_voice_event, browser_voice_error,
+                                    consume_browser_audio_fallback, speech_button_html)
 from services.document_processor import DocumentProcessingError, store_upload
 from services.memory_store import get_memory_store
 from services.voice_service import VoiceService, VoiceServiceError
@@ -272,6 +273,21 @@ with st.container(border=True):
     voice_event = browser_voice(key="agentx_browser_voice", default=None, height=72)
     if accept_browser_voice_event(voice_event, st.session_state):
         st.rerun()
+    fallback_audio, fallback_filename, audio_error = consume_browser_audio_fallback(
+        voice_event, st.session_state)
+    if audio_error:
+        st.error(audio_error)
+    elif fallback_audio:
+        try:
+            with st.status("Transcribing voice recording…", expanded=False) as voice_status:
+                transcript = VoiceService().transcribe(fallback_audio, fallback_filename)
+                st.session_state["voice_transcript"] = transcript
+                st.session_state["task_instruction"] = transcript
+                voice_status.update(label="Transcription ready. Review it before running the task.",
+                                    state="complete")
+            st.rerun()
+        except VoiceServiceError as exc:
+            st.error(str(exc))
     voice_error = browser_voice_error(voice_event, st.session_state)
     if voice_error:
         st.warning(voice_error)
