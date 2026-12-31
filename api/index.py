@@ -22,6 +22,7 @@ from security.auth import (EMAIL_PATTERN, SESSION_COOKIE, authenticate_request,
                            clear_session, create_session, hash_password, verify_password)
 from security.permissions import require_owner
 from services.document_processor import DocumentProcessingError, store_upload
+from services.memory_store import get_memory_store
 from services.storage_interface import create_storage
 from services.task_queue import QueueNotConfigured, create_task_queue
 from services.user_store import get_user_store
@@ -117,6 +118,11 @@ class TaskAccepted(BaseModel):
 
 class TaskHistoryResponse(BaseModel):
     tasks: list[dict]
+
+
+class MemoryPreference(BaseModel):
+    key: str = Field(min_length=1, max_length=80)
+    value: str = Field(min_length=1, max_length=2_000)
 
 
 @app.exception_handler(RequestValidationError)
@@ -304,6 +310,38 @@ async def task_history(user: dict = Depends(current_user), limit: int = 50):
     except Exception:
         raise HTTPException(503, "Task queue is unavailable.") from None
     return {"tasks": redact(items, bounded=True)}
+
+
+@app.get("/api/memory")
+async def read_memory(user: dict = Depends(current_user)):
+    try:
+        entries = get_memory_store().list_entries(user["user_id"], limit=200)
+    except Exception:
+        raise HTTPException(503, "Memory storage is unavailable.") from None
+    return {"memory": redact(entries, bounded=True)}
+
+
+@app.put("/api/memory/preferences", status_code=200)
+async def save_memory_preference(body: MemoryPreference, request: Request,
+                                 user: dict = Depends(current_user)):
+    _check_origin(request)
+    try:
+        get_memory_store().set_preference(user["user_id"], body.key, body.value)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    except Exception:
+        raise HTTPException(503, "Memory storage is unavailable.") from None
+    return {"saved": True}
+
+
+@app.delete("/api/memory")
+async def clear_memory(request: Request, user: dict = Depends(current_user)):
+    _check_origin(request)
+    try:
+        deleted = get_memory_store().clear(user["user_id"])
+    except Exception:
+        raise HTTPException(503, "Memory storage is unavailable.") from None
+    return {"cleared": True, "deleted_entries": deleted}
 
 
 @app.post("/api/tasks/{task_id}/documents", status_code=201)

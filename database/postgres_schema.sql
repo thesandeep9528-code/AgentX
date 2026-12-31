@@ -40,3 +40,17 @@ ALTER TABLE agentx_tasks ADD COLUMN IF NOT EXISTS owner_id uuid REFERENCES agent
 UPDATE agentx_tasks SET lease_until=now() WHERE status='running' AND lease_until IS NULL;
 CREATE INDEX IF NOT EXISTS agentx_tasks_queue_idx ON agentx_tasks(status, created_at);
 CREATE INDEX IF NOT EXISTS agentx_tasks_owner_idx ON agentx_tasks(owner_id, created_at);
+
+CREATE TABLE IF NOT EXISTS agentx_memory (
+    memory_id uuid PRIMARY KEY,
+    owner_id uuid NOT NULL REFERENCES agentx_users(user_id) ON DELETE CASCADE,
+    kind text NOT NULL CHECK (kind IN ('conversation', 'preference', 'task_summary')),
+    memory_key text,
+    content text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS agentx_memory_owner_idx
+    ON agentx_memory(owner_id, kind, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS agentx_memory_key_idx
+    ON agentx_memory(owner_id, kind, memory_key) WHERE memory_key IS NOT NULL;

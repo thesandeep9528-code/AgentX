@@ -19,6 +19,7 @@ from monitoring.execution_logger import HistoryStore
 from monitoring.task_monitor import TaskMonitor
 from services.application_store import ApplicationStore
 from services.document_processor import DocumentProcessingError, store_upload
+from services.memory_store import get_memory_store
 from monitoring.execution_logger import ExecutionLogger
 from monitoring.event_manager import EventManager, utc_now
 
@@ -80,6 +81,33 @@ except (sqlite3.Error, OSError):
     st.error("Application storage is unavailable. Check the database directory permissions.")
     st.stop()
 history = HistoryStore()
+
+with st.expander("Saved memory", expanded=False):
+    try:
+        memory_store = get_memory_store()
+        saved_entries = memory_store.list_entries("local-user", limit=200)
+        st.caption("Preferences, recent conversation messages, and completed task summaries are saved locally.")
+        if saved_entries:
+            st.json(saved_entries)
+        else:
+            st.info("No saved memory yet.")
+        with st.form("memory_preference"):
+            preference_key = st.text_input("Preference name", placeholder="report_style")
+            preference_value = st.text_input("Preference value", placeholder="Use concise bullet points")
+            save_preference = st.form_submit_button("Save preference")
+        if save_preference:
+            try:
+                memory_store.set_preference("local-user", preference_key.strip(), preference_value)
+                st.success("Preference saved.")
+                st.rerun()
+            except ValueError as exc:
+                st.error(str(exc))
+        if st.button("Clear saved memory", type="secondary"):
+            memory_store.clear("local-user")
+            st.success("Saved memory cleared.")
+            st.rerun()
+    except Exception:
+        st.warning("Saved memory is unavailable. Task execution can continue without it.")
 
 if not load_settings().openai_api_key:
     st.warning("Configure OPENAI_API_KEY in your private .env file to run natural-language tasks.")

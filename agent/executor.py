@@ -545,11 +545,46 @@ async def execute_instruction(instruction, logger, events=None, *, task_id=None,
     logger = safe_logger(logger)
     events = events or EventManager()
     events.attach_logger(logger)
-    async with connected_servers(events=events) as connections:
-        if connections.errors:
-            raise ExecutionError("MCP discovery failed for: " + ", ".join(connections.errors))
-        return await run_instruction(instruction, connections.registry, connections.sessions, logger, events,
-            task_id=task_id, approval_handler=approval_handler, initial_context=initial_context)
+    context = dict(initial_context) if isinstance(initial_context, dict) else {}
+    owner_id = context.get("_agentx_user_id") or "local-user"
+    memory_store = None
+    try:
+        # Load .env before selecting local/production memory and its database URL.
+        load_settings()
+        from services.memory_store import get_memory_store
+        memory_store = get_memory_store()
+        context["saved_memory"] = memory_store.retrieve_context(owner_id, instruction)
+        memory_store.append_conversation(owner_id, "user", instruction, task_id)
+    except Exception:
+        from monitoring.event_manager import monitoring_warning
+        monitoring_warning()
+        memory_store = None
+    try:
+        async with connected_servers(events=events) as connections:
+            if connections.errors:
+                raise ExecutionError("MCP discovery failed for: " + ", ".join(connections.errors))
+            result = await run_instruction(instruction, connections.registry, connections.sessions, logger, events,
+                task_id=task_id, approval_handler=approval_handler, initial_context=context)
+    except BaseException as exc:
+        if memory_store:
+            try:
+                memory_store.append_conversation(owner_id, "assistant",
+                    "Task failed: " + str(exc)[:2_000], task_id)
+            except Exception:
+                pass
+        raise
+    if memory_store:
+        try:
+            summary = result.get("summary") or result.get("error") or (
+                "Clarification requested." if result.get("status") == "clarification" else
+                "Task ended with status " + str(result.get("status", "unknown")))
+            memory_store.append_conversation(owner_id, "assistant", str(summary), result.get("task_id", task_id))
+            memory_store.save_task_summary(owner_id, result.get("task_id", task_id), instruction,
+                                           str(summary), result.get("status"))
+        except Exception:
+            from monitoring.event_manager import monitoring_warning
+            monitoring_warning()
+    return result
 
 
 def main():

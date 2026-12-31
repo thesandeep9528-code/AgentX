@@ -434,3 +434,21 @@ Live OpenAI, Brave Search, Amadeus, PostgreSQL, object storage, remote MCP, and
 full UI/API end-to-end workflows require credentials or services not available
 in this workspace. The Phase 12 checks run here are summarized in the delivery
 report; a passing local check does not establish production readiness.
+
+## Phase 14 basic persistent memory
+
+`services/memory_store.py` stores owner-scoped conversation turns, named user
+preferences, and completed task summaries. It uses PostgreSQL through the
+existing `DATABASE_URL` in production and `AGENTX_MEMORY_DB` SQLite storage in
+local development. Apply the updated `database/postgres_schema.sql` before
+using production memory. Memory is loaded into the planner's existing context
+on each task; preferences are guidance, while prior summaries are not treated
+as evidence for new factual claims. The local UI exposes saved memory and a
+clear action; authenticated API clients can use `GET /api/memory`,
+`PUT /api/memory/preferences`, and `DELETE /api/memory`.
+
+Run memory tests with:
+
+```powershell
+python -m unittest tests.test_memory -v
+```
