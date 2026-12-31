@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; }
+    body { margin: 0; color: #dce5f7; background: transparent; }
+    .voice { display: flex; align-items: center; gap: 12px; min-height: 68px; }
+    button { border: 1px solid rgba(148,133,255,.38); border-radius: 11px; padding: 10px 15px;
+      background: linear-gradient(110deg, #6e5dd0, #287f98); color: white; font-weight: 600;
+      cursor: pointer; }
+    button:hover { border-color: #65d9ed; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    .status { color: #91a0b8; font-size: 13px; line-height: 1.4; }
+    .error { color: #ffb4b4; }
+    .active { color: #84e2c0; }
+  </style>
+</head>
+<body>
+  <div class="voice">
+    <button id="record" type="button">🎙 Start voice input</button>
+    <div id="status" class="status" role="status" aria-live="polite">
+      Browser speech recognition is ready when supported.
+    </div>
+  </div>
+  <script>
+    const button = document.getElementById("record");
+    const status = document.getElementById("status");
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    let recognition = null;
+    let recording = false;
+    let gotResult = false;
+    let sentError = false;
+
+    function setStatus(message, kind = "") {
+      status.textContent = message;
+      status.className = "status " + kind;
+    }
+
+    function send(value) {
+      window.parent.postMessage({
+        isStreamlitMessage: true,
+        type: "streamlit:setComponentValue",
+        dataType: "json",
+        value
+      }, "*");
+    }
+
+    function sendError(code, message) {
+      sentError = true;
+      setStatus(message, "error");
+      send({ type: "error", event_id: String(Date.now()) + Math.random(), code, message });
+    }
+
+    button.addEventListener("click", () => {
+      if (recording && recognition) {
+        setStatus("Stopping microphone…");
+        recognition.stop();
+        return;
+      }
+      if (!Recognition) {
+        sendError("unsupported", "Browser speech recognition is unavailable here. Use the recorded-audio fallback below.");
+        return;
+      }
+      gotResult = false;
+      sentError = false;
+      try {
+        recognition = new Recognition();
+        recognition.lang = navigator.language || "en-US";
+        recognition.continuous = false;
+        recognition.interimResults = false;
+        recognition.maxAlternatives = 1;
+        recognition.onstart = () => {
+          recording = true;
+          button.textContent = "■ Stop recording";
+          setStatus("Listening… Speak now.", "active");
+        };
+        recognition.onresult = (event) => {
+          const transcript = Array.from(event.results || [])
+            .filter(result => result.isFinal)
+            .map(result => result[0] && result[0].transcript || "")
+            .join(" ").trim();
+          if (!transcript) return;
+          gotResult = true;
+          setStatus("Transcript captured. Review it in the task input below.", "active");
+          send({ type: "transcript", event_id: String(Date.now()) + Math.random(), text: transcript });
+        };
+        recognition.onerror = (event) => {
+          const code = event.error || "unknown";
+          const messages = {
+            "not-allowed": "Microphone permission was denied. Allow microphone access in your browser and retry.",
+            "service-not-allowed": "The browser speech service is blocked. Check browser permissions or use the recorded-audio fallback.",
+            "audio-capture": "No microphone was found. Connect a microphone or use the recorded-audio fallback.",
+            "no-speech": "No speech was recognized. Try again and speak after recording starts.",
+            "network": "Browser speech recognition could not connect. Use the recorded-audio fallback if OpenAI is configured."
+          };
+          sendError(code, messages[code] || "Voice input failed. Check microphone permission and retry.");
+        };
+        recognition.onend = () => {
+          recording = false;
+          button.textContent = "🎙 Start voice input";
+          if (!gotResult && !sentError) {
+            sendError("no-speech", "No speech was recognized. Try again and speak after recording starts.");
+          }
+        };
+        recognition.start();
+      } catch (error) {
+        recording = false;
+        button.textContent = "🎙 Start voice input";
+        sendError("start-failed", "Could not start microphone input. Check browser permission and retry.");
+      }
+    });
+
+    window.parent.postMessage({
+      isStreamlitMessage: true,
+      type: "streamlit:componentReady",
+      apiVersion: 1
+    }, "*");
+  </script>
+</body>
+</html>

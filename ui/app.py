@@ -12,6 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import streamlit as st
+import streamlit.components.v1 as components
 
 from agent.result_processor import process_result, verified_report
 from config import load_settings
@@ -19,11 +20,14 @@ from monitoring.event_manager import EventManager
 from monitoring.execution_logger import ExecutionLogger, HistoryStore, elapsed
 from monitoring.task_monitor import TaskMonitor
 from services.application_store import ApplicationStore
+from services.browser_voice import accept_browser_voice_event, browser_voice_error, speech_button_html
 from services.document_processor import DocumentProcessingError, store_upload
 from services.memory_store import get_memory_store
 from services.voice_service import VoiceService, VoiceServiceError
 
 ROOT = Path(__file__).resolve().parents[1]
+browser_voice = components.declare_component(
+    "agentx_browser_voice", path=str(ROOT / "ui" / "components" / "voice_input"))
 
 
 def launch_job(store, instruction, parent_id=None, context=None, uploads=None):
@@ -130,8 +134,6 @@ if "task_instruction" not in st.session_state:
     st.session_state["task_instruction"] = st.session_state.pop("voice_transcript", "")
 if st.session_state.pop("clear_task_instruction", False):
     st.session_state["task_instruction"] = ""
-if "spoken_responses" not in st.session_state:
-    st.session_state["spoken_responses"] = {}
 if "requested_job" in st.session_state:
     st.session_state["selected_job"] = st.session_state.pop("requested_job")
 
@@ -165,6 +167,7 @@ def begin_new_chat():
     st.session_state["task_instruction"] = ""
     st.session_state["voice_recording_epoch"] += 1
     st.session_state.pop("voice_transcript", None)
+    st.session_state.pop("browser_voice_event_id", None)
 
 
 entries = task_entries()
@@ -265,29 +268,39 @@ with st.container(border=True):
         if column.button(prompt, key="suggest_" + str(suggestions.index(prompt))):
             st.session_state["task_instruction"] = prompt
             st.rerun()
-    st.markdown("<div class='ax-eyebrow' style='margin:12px 0 6px'>Voice</div>", unsafe_allow_html=True)
-    recording = st.audio_input("Record a voice instruction",
-                               key=f"voice_recording_{st.session_state['voice_recording_epoch']}")
-    if recording is not None:
-        st.audio(recording)
-        transcribe_col, retry_col = st.columns(2)
-        if transcribe_col.button("Transcribe recording", type="primary"):
-            if not load_settings().openai_api_key:
-                st.error("An OpenAI API key is required for speech transcription.")
-            else:
+    st.markdown("<div class='ax-eyebrow' style='margin:12px 0 6px'>Voice input</div>", unsafe_allow_html=True)
+    voice_event = browser_voice(key="agentx_browser_voice", default=None, height=72)
+    if accept_browser_voice_event(voice_event, st.session_state):
+        st.rerun()
+    voice_error = browser_voice_error(voice_event, st.session_state)
+    if voice_error:
+        st.warning(voice_error)
+    if st.session_state.get("voice_transcript"):
+        st.caption("Voice transcript is in the task input below. Review or edit it before running.")
+    with st.expander("Recorded audio fallback · uses your existing OpenAI key", expanded=False):
+        st.caption("Use this if browser speech recognition is unsupported or microphone permission is unavailable.")
+        recording = st.audio_input("Record an instruction",
+            key=f"voice_recording_{st.session_state['voice_recording_epoch']}")
+        if recording is not None:
+            st.audio(recording)
+            transcribe_col, retry_col = st.columns(2)
+            if transcribe_col.button("Transcribe with OpenAI", type="primary",
+                                     disabled=not load_settings().openai_api_key):
                 try:
-                    with st.status("Processing recording…", expanded=False) as voice_status:
+                    with st.status("Transcribing recording…", expanded=False) as voice_status:
                         transcript = VoiceService().transcribe(recording.getvalue(), recording.name or "recording.wav")
                         st.session_state["voice_transcript"] = transcript
                         st.session_state["task_instruction"] = transcript
                         voice_status.update(label="Transcription ready.", state="complete")
-                    st.success("Speech converted to text. Review the transcript and submit the task.")
                     st.rerun()
                 except VoiceServiceError as exc:
                     st.error(str(exc))
-        if retry_col.button("Clear recording and retry"):
-            st.session_state["voice_recording_epoch"] += 1
-            st.rerun()
+            if not load_settings().openai_api_key:
+                st.caption("OPENAI_API_KEY is required for this fallback. Browser recognition does not need it.")
+            if retry_col.button("Clear recording and retry"):
+                st.session_state["voice_recording_epoch"] += 1
+                st.session_state.pop("voice_transcript", None)
+                st.rerun()
     with st.expander("Attach documents", expanded=bool(st.session_state["pending_documents"])):
         uploaded = st.file_uploader("Add documents", type=["pdf", "docx", "txt", "csv", "xlsx", "pptx", "json"],
                                     accept_multiple_files=True,
@@ -428,20 +441,7 @@ def workspace():
             if response_text:
                 with st.chat_message("assistant", avatar="✳"):
                     st.markdown(response_text)
-                    spoken = st.session_state["spoken_responses"].get(selected)
-                    if st.button("🔊  Speak response", key="speak_response_" + selected):
-                        if not load_settings().openai_api_key:
-                            st.error("An OpenAI API key is required for speech playback.")
-                        else:
-                            try:
-                                with st.status("Preparing audio response…", expanded=False) as voice_status:
-                                    spoken = VoiceService().synthesize(response_text)
-                                    st.session_state["spoken_responses"][selected] = spoken
-                                    voice_status.update(label="Audio response ready.", state="complete")
-                            except VoiceServiceError as exc:
-                                st.error(str(exc))
-                    if spoken:
-                        st.audio(spoken, format="audio/mp3")
+                    components.html(speech_button_html(response_text), height=48, scrolling=False)
             elif status in ("queued", "running", "awaiting_approval"):
                 st.info("AgentX is working. Actual plan and tool activity update in the execution panel.")
             if result.get("validation", {}).get("issues"):

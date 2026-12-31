@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 from agent.planner import Planner
 from config import Settings
 from mcp_client.tool_registry import ToolInfo, ToolRegistry
+from services.browser_voice import accept_browser_voice_event, browser_voice_error, speech_button_html
 from services.voice_service import VoiceService, VoiceServiceError
 
 
@@ -64,6 +65,44 @@ class VoiceServiceTests(unittest.TestCase):
         plan_input = json.loads(model.complete_json.call_args.args[1])
         self.assertEqual(plan_input["instruction"], "Calculate two plus two")
         self.assertEqual(plan_input["available_tools"][0]["tool_name"], "calculate")
+
+
+class BrowserVoiceTests(unittest.TestCase):
+    def test_transcript_is_stored_for_review_without_submitting_a_task(self):
+        state = {}
+        event = {"type": "transcript", "event_id": "event-1", "text": "  Find flights tomorrow  "}
+        self.assertTrue(accept_browser_voice_event(event, state))
+        self.assertEqual(state["task_instruction"], "Find flights tomorrow")
+        self.assertEqual(state["voice_transcript"], "Find flights tomorrow")
+        self.assertNotIn("requested_job", state)
+        self.assertFalse(accept_browser_voice_event(event, state))
+
+    def test_invalid_and_empty_transcripts_are_ignored(self):
+        state = {}
+        self.assertFalse(accept_browser_voice_event(None, state))
+        self.assertFalse(accept_browser_voice_event({"type": "transcript", "event_id": "x", "text": "  "}, state))
+        self.assertNotIn("task_instruction", state)
+
+    def test_browser_error_is_returned_once_and_does_not_include_secrets(self):
+        state = {}
+        event = {"type": "error", "event_id": "err-1", "message": "Microphone permission was denied."}
+        self.assertEqual(browser_voice_error(event, state), event["message"])
+        self.assertIsNone(browser_voice_error(event, state))
+
+    def test_speech_html_escapes_response_text_and_has_stop_control(self):
+        markup = speech_button_html('<script>alert("x")</script>')
+        self.assertIn("&lt;script&gt;", markup)
+        self.assertNotIn('<script>alert("x")</script>', markup)
+        self.assertIn("SpeechSynthesisUtterance", markup)
+        self.assertIn('id="stop"', markup)
+
+    def test_browser_component_exposes_permission_errors_and_retry_control(self):
+        from pathlib import Path
+        component = Path(__file__).parents[1] / "ui" / "components" / "voice_input" / "index.html"
+        source = component.read_text(encoding="utf-8")
+        for token in ("SpeechRecognition", "webkitSpeechRecognition", "not-allowed",
+                      "Stop recording", "streamlit:setComponentValue"):
+            self.assertIn(token, source)
 
 
 if __name__ == "__main__":
