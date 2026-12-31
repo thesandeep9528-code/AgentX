@@ -82,8 +82,8 @@ class PlannerTests(unittest.TestCase):
         for change in (
             {"tool_name": "invented"}, {"server_name": "Unknown"},
             {"arguments": {"expression": 42}}, {"arguments": {"expression": "1", "extra": 1}},
+            {"arguments": {"expression": "flight_cost + hotel_cost"}},
             {"depends_on": ["missing"]}, {"depends_on": ["s1"]},
-            {"execution_type": "parallel"},
             {"arguments": {"expression": {"$from_step": "missing", "path": "/result"}}},
         ):
             with self.subTest(change=change):
@@ -102,6 +102,25 @@ class PlannerTests(unittest.TestCase):
         a["depends_on"], b["depends_on"] = ["b"], ["a"]
         with self.assertRaisesRegex(ValueError, "Cyclic"):
             validate_plan(ready("Cycle", [a, b]), self.registry, 2, "test")
+
+    def test_execution_type_is_derived_from_dependencies(self):
+        a = step("a", "calculate", "Utilities", {"expression": "1"})
+        b = step("b", "calculate", "Utilities", {"expression": "2"})
+        result = validate_plan(ready("Independent calculations", [a, b]), self.registry, 2, "test")
+        self.assertEqual([item["execution_type"] for item in result["steps"]], ["parallel", "parallel"])
+        a["execution_type"] = "parallel"
+        result = validate_plan(ready("Single calculation", [a]), self.registry, 2, "test")
+        self.assertEqual(result["steps"][0]["execution_type"], "sequential")
+
+    def test_trip_planner_drops_ungrounded_total_calculation(self):
+        raw = ready("Plan a trip", [
+            step("hotel", "web_search", "Research", {"query": "budget Dubai hotels"}),
+            step("total", "calculate", "Utilities", {"expression": "180 + 200 + 350 + 300"}, ["hotel"]),
+        ])
+        llm = MagicMock()
+        llm.complete_json.return_value = raw
+        result = Planner(self.registry, llm=llm).plan("Plan a 3-day Dubai trip")
+        self.assertEqual([item["tool_name"] for item in result["steps"]], ["web_search"])
 
     def test_invalid_clarification_and_reference(self):
         raw = copy.deepcopy(EXAMPLES[4][1])

@@ -8,6 +8,7 @@ import re
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from jsonschema import Draft202012Validator
 
@@ -28,6 +29,61 @@ from services.research_storage import compact_history, compact_steps
 
 class ExecutionError(RuntimeError):
     pass
+
+
+def research_extraction_fallback(candidate, feedback, prior_steps, registry, max_steps, task_id):
+    """Use actual recorded search URLs when the model returns empty clarification."""
+    if (not isinstance(candidate, dict) or candidate.get("status") != "clarification"
+            or candidate.get("questions") or not isinstance(feedback, dict)
+            or not any(item.get("code") == "unextracted_research"
+                       for item in feedback.get("evidence_issues", []) if isinstance(item, dict))):
+        return None
+    try:
+        tool = registry.get("AgentX Research", "extract_webpage")
+    except ValueError:
+        return None
+
+    completed_urls = set()
+    search_results = []
+    for step in prior_steps.values():
+        if step.get("execution_status") != "completed":
+            continue
+        output = step.get("output_result")
+        if not isinstance(output, dict):
+            continue
+        arguments = step.get("input_arguments") or {}
+        if step.get("server_name") == "AgentX Research" and step.get("tool_name") == "extract_webpage":
+            url = arguments.get("url")
+            if isinstance(url, str):
+                completed_urls.add(url)
+        if step.get("server_name") == "AgentX Research" and step.get("tool_name") == "web_search":
+            search_results.extend(item for item in output.get("results", []) if isinstance(item, dict))
+
+    candidates, seen = [], set()
+    for item in search_results:
+        url = item.get("url")
+        try:
+            parsed = urlsplit(url) if isinstance(url, str) else None
+        except ValueError:
+            parsed = None
+        if (not parsed or parsed.scheme not in ("http", "https") or not parsed.hostname
+                or parsed.username or parsed.password or url in completed_urls or url in seen):
+            continue
+        seen.add(url)
+        candidates.append(item)
+    candidates = candidates[:min(max_steps, 3)]
+    if not candidates:
+        return None
+
+    steps = [{"step_id": f"extract_{index}",
+              "description": "Extract an actual search result source to verify trip details.",
+              "tool_name": tool.name, "server_name": tool.server_name,
+              "arguments": {"url": item["url"]}, "depends_on": [],
+              "execution_type": "parallel" if len(candidates) > 1 else "sequential"}
+             for index, item in enumerate(candidates, 1)]
+    return validate_plan({"status": "ready",
+                          "objective": str(candidate.get("objective") or "Verify trip information from collected sources."),
+                          "steps": steps, "questions": []}, registry, max_steps, task_id, prior_steps)
 
 
 # Keep the executor policy hook patchable for tests and integrations while
@@ -113,6 +169,7 @@ class ExecutionEngine:
         self.settings = settings or load_settings()
         self.approval_handler = approval_handler
         self.attempted = {}
+        self.reusable_prior = {}
         self.research = None
         self.document_llm = None
         self.owner_id = None
@@ -120,8 +177,11 @@ class ExecutionEngine:
     def seed_prior(self, steps):
         for sid, step in steps.items():
             if step.get("execution_status") == "completed":
-                self.attempted[call_fingerprint(step["server_name"], step["tool_name"],
-                                                step["input_arguments"])] = sid
+                fingerprint = call_fingerprint(step["server_name"], step["tool_name"],
+                                               step["input_arguments"])
+                self.attempted[fingerprint] = sid
+                if step.get("output_result") is not None:
+                    self.reusable_prior[fingerprint] = sid
 
     def update(self, state, status, **changes):
         state.update(changes, execution_status=status)
@@ -156,12 +216,29 @@ class ExecutionEngine:
                 validate_tool_arguments(tool_info, arguments)
             except ValueError:
                 raise ExecutionError("Resolved tool arguments do not match the MCP schema.")
+            fingerprint = call_fingerprint(step["server_name"], step["tool_name"], arguments)
+            prior_step_id = self.reusable_prior.get(fingerprint)
+            if prior_step_id and prior_step_id in outputs:
+                # Clarification follow-ups often regenerate an already completed
+                # search. Reuse that recorded MCP output instead of failing or
+                # making a duplicate provider request.
+                payload = outputs[prior_step_id]
+                outputs[step_id] = payload
+                if (self.research and step["server_name"] == "AgentX Research"
+                        and step["tool_name"] in ("web_search", "extract_webpage")):
+                    self.research.observe(step["tool_name"], arguments, payload, step_id, None)
+                self.update(state, "completed", input_arguments=arguments, output_result=payload,
+                            completion_time=utc_now(), execution_duration=time.monotonic() - started,
+                            error_message=None)
+                self.events.emit("step.reused", task_id, step_id=step_id, status="completed",
+                                 tool_name=step["tool_name"], server_name=step["server_name"],
+                                 output_summary=payload, reused_from=prior_step_id)
+                return
+            if fingerprint in self.attempted:
+                raise ExecutionError("Identical tool call already attempted; reuse its recorded output or change the plan.")
             session = self.sessions.get(step["server_name"])
             if session is None:
                 raise ExecutionError("MCP server is unavailable.")
-            fingerprint = call_fingerprint(step["server_name"], step["tool_name"], arguments)
-            if fingerprint in self.attempted:
-                raise ExecutionError("Identical tool call already attempted; reuse its recorded output or change the plan.")
             self.update(state, "running", input_arguments=arguments)
             for attempt in range(1, self.settings.max_tool_retries + 2):
                 if requires_approval(step["server_name"], step["tool_name"]):
@@ -287,6 +364,7 @@ class ExecutionEngine:
                                  status="completed", duration=duration, output_summary=payload)
                 self.events.server_interaction(step["server_name"])
                 self.registry.mark_server_available(step["server_name"], True)
+                self.reusable_prior[fingerprint] = step_id
                 outputs[step_id] = payload
                 self.update(state, "completed", output_result=payload, error_message=None,
                             completion_time=utc_now(), execution_duration=time.monotonic() - started)
@@ -450,6 +528,9 @@ async def run_instruction(instruction, registry, sessions, logger, events=None, 
             except PlanValidationError as exc:
                 memory.record("plan_rejected", {"iteration": iteration, "error": str(exc), "candidate": exc.candidate})
                 plan = corrector.repair_candidate(exc.candidate, settings.max_plan_steps, task_id, prior_steps)
+                if plan is None:
+                    plan = research_extraction_fallback(exc.candidate, feedback, prior_steps,
+                        registry, settings.max_plan_steps, task_id)
                 events.emit("issue.detected", task_id, error_message=str(exc), status="invalid")
                 if plan is None:
                     if str(exc) == last_plan_validation_error:
@@ -458,7 +539,12 @@ async def run_instruction(instruction, registry, sessions, logger, events=None, 
                                     "steps": history}
                         break
                     last_plan_validation_error = str(exc)
-                    feedback = {"reason": str(exc), "action": "Correct the invalid plan using observed information."}
+                    feedback = {**(feedback or {}), "plan_validation_error": str(exc),
+                        "reason": str(exc),
+                        "action": ("Return a ready plan using discovered tools and the observed evidence. "
+                                   "Return clarification only when a concrete required value is still missing; "
+                                   "never return clarification with an empty questions list. Reuse completed "
+                                   "tool outputs and do not invent prices or arithmetic inputs.")}
                     memory.record("correction", {"iteration": iteration, **feedback})
                     events.emit("correction.started", task_id, status="replanning", input_summary=feedback)
                     if iteration < settings.max_execution_iterations:
@@ -502,7 +588,7 @@ async def run_instruction(instruction, registry, sessions, logger, events=None, 
                         output_summary=evaluation.model_dump())
             for issue in checks["issues"]:
                 events.emit("issue.detected", task_id, status="detected", output_summary=issue)
-            decision = corrector.decide(evaluation, history)
+            decision = corrector.decide(evaluation, history, instruction, initial_context)
             if decision.action == "complete":
                 status = "completed"
                 response = {"summary": evaluation.summary or "The objective was completed.",
@@ -516,7 +602,13 @@ async def run_instruction(instruction, registry, sessions, logger, events=None, 
                 status = "failed" if any(s["execution_status"] == "failed" for s in states.values()) else "incomplete"
                 response = {"error": decision.reason, "steps": history, "evaluation": evaluation.model_dump()}
                 break
-            feedback = decision.as_dict()
+            feedback = {**decision.as_dict(),
+                        "evidence_issues": checks.get("issues", []),
+                        "missing_information": evaluation.missing_information,
+                        "evaluation_status": evaluation.quality_status,
+                        "action": ("Use discovered tools to resolve the listed evidence gaps and reuse completed "
+                                   "outputs. Ask the user only for a concrete unanswered required value; if none "
+                                   "is missing, return a ready plan instead of clarification.")}
             memory.record("correction", {"iteration": iteration, **feedback})
             events.emit("correction.started", task_id, status="replanning", input_summary=feedback)
         else:

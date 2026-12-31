@@ -3,7 +3,7 @@
 import json
 import unittest
 
-from agent.evaluator import evaluate_task
+from agent.evaluator import Evaluation, evaluate_task
 from agent.error_classifier import classify_error
 from agent.executor import run_instruction
 from agent.planner import Planner
@@ -64,6 +64,62 @@ class Phase7Tests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(corrector.repair_candidate(raw, 10, "task"))
         raw["steps"][0]["tool_name"] = "unknown"
         self.assertIsNone(corrector.repair_candidate(raw, 10, "task"))
+
+    async def test_02a_answered_trip_clarifications_are_not_asked_again(self):
+        assessment = Evaluation.model_validate(evaluation(False, [
+            "What is your return date from Dubai?",
+            "Do you have any specific activities in mind for the itinerary?",
+            "What specific hotel choice do you prefer from the budget hotel options?",
+            "What is the exchange rate from INR to USD to assess the budget?",
+        ]))
+        decision = SelfCorrector(ToolRegistry()).decide(
+            assessment, [], "Plan my 3-day Dubai trip with budget hotels", {
+                "clarification_answer": "5 Jan 2027; no activity preference"})
+        self.assertNotEqual(decision.action, "clarification")
+        self.assertEqual(decision.questions, [])
+
+    async def test_02b_symbolic_trip_total_is_removed_for_evidence_based_summary(self):
+        registry = ToolRegistry()
+        registry.register(ToolInfo("AgentX Research", "web_search", "Search real web sources", {
+            "type": "object", "properties": {"query": {"type": "string"}},
+            "required": ["query"], "additionalProperties": False}))
+        registry.register(ToolInfo("AgentX Utilities", "calculate", "Calculate numeric arithmetic", {
+            "type": "object", "properties": {"expression": {"type": "string"}},
+            "required": ["expression"], "additionalProperties": False}))
+        candidate = draft([
+            step("search", "web_search", "AgentX Research", {"query": "budget Dubai hotels"}),
+            step("total", "calculate", "AgentX Utilities", {"expression": "FlightCost + HotelCost"}, ["search"]),
+        ])
+        repaired = SelfCorrector(registry).repair_candidate(candidate, 10, "task")
+        self.assertIsNotNone(repaired)
+        self.assertEqual([s["tool_name"] for s in repaired["steps"]], ["web_search"])
+
+    async def test_02c_evidence_gaps_survive_empty_clarification_correction(self):
+        registry = ToolRegistry()
+        registry.register(ToolInfo("AgentX Research", "web_search", "Search real web sources", {
+            "type": "object", "properties": {"query": {"type": "string"}},
+            "required": ["query"], "additionalProperties": False}))
+        registry.register(ToolInfo("AgentX Research", "extract_webpage", "Extract a web page", {
+            "type": "object", "properties": {"url": {"type": "string"}},
+            "required": ["url"], "additionalProperties": False}))
+        async def handler(name, args):
+            if name == "web_search":
+                return response({"ok": True, "results": [{"title": "Evidence", "url": "https://example.org/evidence",
+                    "description": "A source about the requested subject."}]})
+            return response({"ok": True, "url": args["url"], "canonical_url": args["url"],
+                             "text": "The source says the requested subject is documented."})
+        invalid_clarification = {"status": "clarification", "objective": "Research", "steps": [], "questions": []}
+        llm = ScriptedLLM([
+            draft([step("search", "web_search", "AgentX Research", {"query": "requested subject"})]),
+            invalid_clarification,
+        ], [evaluation(False), evaluation()])
+        session = FakeSession(handler)
+        result = await run_instruction("Research the requested subject", registry,
+            {"AgentX Research": session}, self.logger,
+            settings=self.settings, planner=Planner(registry, llm))
+        self.assertEqual(result["status"], "completed", result)
+        self.assertEqual([call[0] for call in session.calls], ["web_search", "extract_webpage"])
+        self.assertEqual(session.calls[1][1], {"url": "https://example.org/evidence"})
 
     async def test_03_real_mcp_cross_round_chaining(self):
         async with connected_servers() as connections:
@@ -198,8 +254,8 @@ class Phase7Tests(unittest.IsolatedAsyncioTestCase):
             return response({"ok": True, "result": 5})
         session = FakeSession(handler)
         p = draft([step("a", "calculate", "AgentX Utilities", {"expression": "2+3"})])
-        llm = ScriptedLLM([p, p], [evaluation(False), evaluation(False)])
+        llm = ScriptedLLM([p, p], [evaluation(False), evaluation()])
         result = await run_instruction("Calculate", registry, {"AgentX Utilities": session}, self.logger,
             settings=self.settings, planner=Planner(registry, llm))
         self.assertEqual(len(session.calls), 1)
-        self.assertNotEqual(result["status"], "completed")
+        self.assertEqual(result["status"], "completed", result)

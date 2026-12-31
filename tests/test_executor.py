@@ -160,6 +160,32 @@ class ExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["steps"]["b"]["execution_status"], "skipped")
         self.assertEqual(len(failed.calls), 1)
 
+    async def test_completed_prior_tool_output_is_reused_without_second_call(self):
+        async def handler(name, args):
+            return response({"ok": True, "value": args["value"] + 1})
+        session = FakeSession(handler)
+        engine = self.engine(session)
+        prior = {"old": {"task_id": "prior-task", "step_id": "old", "tool_name": "first",
+            "server_name": "test", "input_arguments": {"value": 4},
+            "output_result": {"ok": True, "value": 5}, "execution_status": "completed",
+            "depends_on": []}}
+        engine.seed_prior(prior)
+        result = await engine.execute_steps(plan([step("new", "first", "test", {"value": 4})]), prior)
+        self.assertEqual(session.calls, [])
+        self.assertEqual(result["new"]["execution_status"], "completed")
+        self.assertEqual(result["new"]["output_result"], {"ok": True, "value": 5})
+
+    async def test_completed_output_is_reused_across_planning_iterations(self):
+        async def handler(name, args):
+            return response({"ok": True, "value": args["value"] + 1})
+        session = FakeSession(handler)
+        engine = self.engine(session)
+        first = await engine.execute_steps(plan([step("first", "first", "test", {"value": 4})]))
+        second = await engine.execute_steps(plan([step("again", "first", "test", {"value": 4})]), first)
+        self.assertEqual(len(session.calls), 1)
+        self.assertEqual(second["again"]["execution_status"], "completed")
+        self.assertEqual(second["again"]["output_result"], {"ok": True, "value": 5})
+
     async def test_timeout_disconnect_and_invalid_arguments(self):
         async def slow(name, args):
             await asyncio.sleep(1)

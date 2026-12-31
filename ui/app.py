@@ -460,7 +460,8 @@ def workspace():
                         answer = st.text_area("Your answer", max_chars=10000)
                         if st.form_submit_button("Continue task", type="primary") and answer.strip():
                             context = {"parent_task_id": selected, "previous_instruction": title,
-                                       "questions": result["questions"]}
+                                       "questions": result["questions"],
+                                       "clarification_answer": answer.strip()}
                             followup = title + "\nClarification: " + answer.strip()
                             new_id = launch_job(store, followup, selected, context)
                             st.session_state["requested_job"] = new_id

@@ -77,9 +77,84 @@ def collect_results(result):
         steps.extend(history.values())
     elif isinstance(history, list):
         for iteration in history:
-            if isinstance(iteration, dict) and isinstance(iteration.get("steps"), dict):
-                steps.extend(iteration["steps"].values())
+            if not isinstance(iteration, dict):
+                continue
+            nested = iteration.get("steps")
+            if isinstance(nested, dict):
+                steps.extend(nested.values())
+            elif isinstance(nested, list):
+                steps.extend(step for step in nested if isinstance(step, dict))
+            elif "tool_name" in iteration:
+                # ApplicationStore persists completed job steps as a flat list.
+                steps.append(iteration)
     return steps
+
+
+def render_flight_results(steps, limit=5):
+    """Render real completed flight-search output for the user-facing response."""
+    searches = [step for step in steps
+                if step.get("execution_status") == "completed"
+                and step.get("server_name") == "AgentX Travel"
+                and step.get("tool_name") == "search_flights"
+                and isinstance(step.get("output_result"), dict)
+                and step["output_result"].get("ok") is True
+                and isinstance(step["output_result"].get("flight_results"), list)
+                and step["output_result"]["flight_results"]]
+    if not searches:
+        return None
+
+    total_offers = sum(len(step["output_result"]["flight_results"]) for step in searches)
+    lines = [f"SerpApi returned **{total_offers} flight options** across {len(searches)} search(es).",
+             "Times are local to each airport; prices are as returned by SerpApi.", ""]
+    for search in searches:
+        output = search["output_result"]
+        arguments = search.get("input_arguments") or {}
+        route = " → ".join(str(arguments.get(key, "")).upper() for key in ("origin", "destination")
+                           if arguments.get(key))
+        if route:
+            lines.append(f"**{route} · {arguments.get('date', 'date not provided')}**")
+        offers = output["flight_results"]
+        currency_default = output.get("currency", "")
+        per_search = min(limit, len(offers)) if len(searches) == 1 else min(3, len(offers))
+        for index, offer in enumerate(offers[:per_search], start=1):
+            if not isinstance(offer, dict):
+                continue
+            segments = offer.get("flights", [])
+            if not isinstance(segments, list) or not segments:
+                continue
+            first = segments[0] if isinstance(segments[0], dict) else {}
+            last = segments[-1] if isinstance(segments[-1], dict) else {}
+            departure = first.get("departure_airport", {})
+            arrival = last.get("arrival_airport", {})
+            departure = departure if isinstance(departure, dict) else {}
+            arrival = arrival if isinstance(arrival, dict) else {}
+            airlines = list(dict.fromkeys(str(segment["airline"]) for segment in segments
+                                          if isinstance(segment, dict) and segment.get("airline")))
+            flight_numbers = [str(segment["flight_number"]) for segment in segments
+                              if isinstance(segment, dict) and segment.get("flight_number")]
+            minutes = offer.get("total_duration")
+            duration = (f"{int(minutes) // 60}h {int(minutes) % 60:02d}m"
+                        if isinstance(minutes, (int, float)) and minutes >= 0 else "duration not provided")
+            price = offer.get("price")
+            currency = offer.get("currency") or currency_default
+            if isinstance(price, dict):
+                currency = price.get("currency") or currency
+                amount = price.get("total", price.get("amount", "not provided"))
+            else:
+                amount = price if price is not None else "not provided"
+            airline_text = ", ".join(airlines) or "Airline not provided"
+            flight_text = ", ".join(flight_numbers)
+            if flight_text:
+                airline_text += f" ({flight_text})"
+            stops = max(0, len(segments) - 1)
+            dep = " ".join(str(value) for value in (departure.get("time"), departure.get("id")) if value)
+            arr = " ".join(str(value) for value in (arrival.get("time"), arrival.get("id")) if value)
+            schedule = f"{dep} → {arr}" if dep and arr else "Schedule not fully provided"
+            price_text = f"{currency} {amount}".strip()
+            lines.append(f"{index}. **{airline_text}** · {stops} stop(s) · {duration}")
+            lines.append(f"   {schedule} · {price_text}")
+        lines.append("")
+    return "\n".join(lines)
 
 
 def validate_evidence(objective, history, registry=None):
@@ -204,7 +279,22 @@ def process_result(instruction, result, llm=None):
     status = result.get("status", "failed")
     response = result.get("summary") or result.get("error") or f"Task status: {status}."
     research_report = result.get("research_report")
-    if status == "completed" and research_report:
+    flight_response = render_flight_results(steps)
+    if status == "completed" and flight_response:
+        response = flight_response
+        if research_report:
+            supported = [f"- {claim['claim']} [{claim['supporting'][0]['url']}]"
+                         for claim in research_report.get("claims", [])
+                         if claim.get("status") == "Supported" and claim.get("supporting")]
+            research_text = research_report.get("executive_summary") or ""
+            if supported:
+                research_text += "\n" + "\n".join(supported)
+            response += "\n\n**Hotels, weather and other sourced findings**\n" + research_text
+            if research_report.get("limitations"):
+                response += "\nLimitations: " + " ".join(research_report["limitations"])
+        elif result.get("summary"):
+            response += "\n\n**Trip summary**\n" + str(result["summary"])
+    elif status == "completed" and research_report:
         response = research_report["executive_summary"] + "\n\n"
         response += "\n".join(f"{c['claim']} [{c['supporting'][0]['url']}]"
                                for c in research_report["claims"] if c["status"] == "Supported")

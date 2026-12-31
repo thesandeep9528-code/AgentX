@@ -186,6 +186,19 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
         result = process_result("test", {"status": "failed", "error": "Failed", "steps": []})
         self.assertEqual(result["response"], "Failed")
 
+    def test_completed_flight_search_shows_actual_schedule_and_price(self):
+        flight = {"step_id": "s1", "server_name": "AgentX Travel", "tool_name": "search_flights",
+            "execution_status": "completed", "output_result": {"ok": True, "currency": "USD",
+                "flight_results": [{"price": 403, "currency": "USD", "total_duration": 255,
+                    "flights": [{"airline": "IndiGo", "flight_number": "6E 1461",
+                        "departure_airport": {"id": "DEL", "time": "2027-01-02 07:40"},
+                        "arrival_airport": {"id": "DXB", "time": "2027-01-02 10:25"}}]}]}}
+        processed = process_result("Find flights", {"status": "completed", "steps": [flight]})
+        self.assertIn("IndiGo (6E 1461)", processed["response"])
+        self.assertIn("2027-01-02 07:40 DEL → 2027-01-02 10:25 DXB", processed["response"])
+        self.assertIn("USD 403", processed["response"])
+        self.assertIn("4h 15m", processed["response"])
+
     def test_store_clarification_context_and_rejection(self):
         with tempfile.TemporaryDirectory() as directory:
             store = ApplicationStore(Path(directory) / "app.sqlite3")

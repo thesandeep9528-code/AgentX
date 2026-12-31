@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from jsonschema import Draft202012Validator
 
 from .error_classifier import classify_error
-from .planner import is_reference, validate_plan
+from .planner import is_numeric_expression, is_reference, validate_plan
 
 
 @dataclass
@@ -25,11 +25,30 @@ class SelfCorrector:
     def __init__(self, registry):
         self.registry = registry
 
-    def decide(self, evaluation, history):
+    def decide(self, evaluation, history, objective="", previous_context=None):
         if evaluation.task_completed:
             return Correction("complete", "The objective is supported by the recorded evidence.")
-        if evaluation.questions:
-            return Correction("clarification", "Additional user information is required.", evaluation.questions)
+        questions = list(evaluation.questions)
+        context = previous_context if isinstance(previous_context, dict) else {}
+        answer = str(context.get("clarification_answer", ""))
+        known = (str(objective) + " " + answer).casefold()
+        no_preference = bool(re.search(r"\bno\s+(?:\w+\s+){0,2}preference\b|\bany\s+is\s+fine\b", known))
+        budget_hotels = "budget" in known and bool(re.search(r"\bhotels?\b|\baccommodation\b", known))
+        has_return_date = bool(re.search(
+            r"\b(?:20\d{2}-\d{2}-\d{2}|\d{1,2}\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+20\d{2})\b",
+            answer, re.I))
+        if no_preference:
+            questions = [q for q in questions if not re.search(
+                r"preference|activity|activities|itinerary|hotel choice", q, re.I)]
+        if budget_hotels:
+            questions = [q for q in questions if not re.search(
+                r"specific hotel|which hotel|hotel choice|accommodation choice|choose a hotel", q, re.I)]
+        questions = [q for q in questions if not re.search(
+            r"exchange rate|currency conversion|convert.*(?:inr|usd|aed)|(?:inr|usd|aed).*rate", q, re.I)]
+        if has_return_date:
+            questions = [q for q in questions if not re.search(r"return date|when.*return|date.*return", q, re.I)]
+        if questions:
+            return Correction("clarification", "Additional user information is required.", questions)
         latest = history[-1].get("steps", {}) if history else {}
         errors = []
         for step in latest.values():
@@ -73,6 +92,15 @@ class SelfCorrector:
         repaired = copy.deepcopy(candidate)
         changed = False
         try:
+            for step in list(repaired["steps"]):
+                if (step.get("server_name") == "AgentX Utilities" and step.get("tool_name") == "calculate"
+                        and not is_numeric_expression((step.get("arguments") or {}).get("expression"))):
+                    dependents = [other for other in repaired["steps"] if other is not step
+                                  and step.get("step_id") in other.get("depends_on", [])]
+                    if dependents or len(repaired["steps"]) <= 1:
+                        return None
+                    repaired["steps"].remove(step)
+                    changed = True
             for step in repaired["steps"]:
                 schema = self.registry.get(step["server_name"], step["tool_name"]).input_schema
                 args = step["arguments"]
