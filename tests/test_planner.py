@@ -7,10 +7,10 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from openai import RateLimitError
+from openai import APIStatusError, RateLimitError
 
 from agent.llm_client import LLMClient, LLMError
-from agent.planner import Planner, validate_plan
+from agent.planner import Planner, check_references, validate_plan
 from config import Settings, load_settings
 from mcp_client.server_manager import discover_tools
 
@@ -122,11 +122,51 @@ class PlannerTests(unittest.TestCase):
         result = Planner(self.registry, llm=llm).plan("Plan a 3-day Dubai trip")
         self.assertEqual([item["tool_name"] for item in result["steps"]], ["web_search"])
 
+    def test_total_budget_suppresses_hotel_allocation_question(self):
+        clarification = {"status": "clarification", "objective": "Plan a trip", "steps": [],
+                         "questions": ["How much should I allocate to hotels?"]}
+        llm = MagicMock()
+        llm.complete_json.side_effect = [copy.deepcopy(clarification), copy.deepcopy(EXAMPLES[2][1])]
+        result = Planner(self.registry, llm=llm).plan(
+            "Plan a 3-day Dubai trip from Delhi with budget hotels; my total trip budget is 50000 rupee.",
+            {"previous_context": {"clarification_answer": "INR 50,000 for the whole trip"}})
+        self.assertEqual(result["status"], "ready")
+        self.assertEqual(llm.complete_json.call_count, 2)
+        self.assertIn("total trip budget is already known", llm.complete_json.call_args.args[1])
+
+    def test_total_budget_keeps_genuinely_missing_date_question(self):
+        draft = {"status": "clarification", "objective": "Plan a trip", "steps": [],
+                 "questions": ["What travel date should I use?",
+                               "How much do you want to spend on the hotel?"]}
+        llm = MagicMock()
+        llm.complete_json.return_value = draft
+        result = Planner(self.registry, llm=llm).plan(
+            "Plan a Dubai trip from Delhi; total budget INR 50,000.")
+        self.assertEqual(result["questions"], ["What travel date should I use?"])
+        self.assertEqual(llm.complete_json.call_count, 1)
+
+    def test_flight_date_is_required_and_never_guessed_from_today(self):
+        if not self.flight_search_available:
+            self.skipTest("Flight tool is not configured")
+        flight = ready("Plan the trip", [step("flight", "search_flights", "Travel", {
+            "origin": "DEL", "destination": "DXB", "date": "2027-01-01"})])
+        llm = MagicMock()
+        llm.complete_json.return_value = flight
+        missing = Planner(self.registry, llm=llm).plan(
+            "Plan a 3-day Dubai trip from Delhi with budget hotels, total budget INR 50,000.")
+        self.assertEqual(missing["status"], "clarification")
+        self.assertIn("travel date", missing["questions"][0])
+        dated = Planner(self.registry, llm=llm).plan(
+            "Plan a 3-day Dubai trip from Delhi on 2 January 2027 within total budget INR 50,000.")
+        self.assertEqual(dated["status"], "ready")
+
     def test_invalid_clarification_and_reference(self):
         raw = copy.deepcopy(EXAMPLES[4][1])
         raw["questions"] = []
         with self.assertRaises(ValueError):
             validate_plan(raw, self.registry, 12, "test")
+        with self.assertRaisesRegex(ValueError, "structured step reference"):
+            check_references("${s1.results.date}", ["s1"])
         raw = copy.deepcopy(EXAMPLES[1][1])
         raw["steps"][1]["arguments"]["data"]["format"] = "invalid"
         with self.assertRaises(ValueError):
@@ -163,6 +203,17 @@ class LLMTests(unittest.TestCase):
         with self.assertRaisesRegex(LLMError, "rate limit") as error:
             LLMClient(Settings(openai_api_key="test")).complete_json("system", "user")
         self.assertNotIn("sensitive", str(error.exception))
+
+    @patch("agent.llm_client.OpenAI")
+    def test_http_error_detail_is_included_without_secrets(self, sdk):
+        response = MagicMock(status_code=400, headers={}, request=MagicMock())
+        sdk.return_value.__enter__.return_value.chat.completions.create.side_effect = APIStatusError(
+            "Invalid model value sk-abcdefgh12345678", response=response,
+            body={"error": {"message": "Invalid model value sk-abcdefgh12345678"}})
+        with self.assertRaisesRegex(LLMError, "HTTP 400") as error:
+            LLMClient(Settings(openai_api_key="test")).complete_json("system", "user")
+        self.assertIn("Invalid model value", str(error.exception))
+        self.assertNotIn("sk-abcdefgh12345678", str(error.exception))
 
     @unittest.skipUnless(load_settings().openai_api_key, "OPENAI_API_KEY not configured")
     def test_live_openai(self):

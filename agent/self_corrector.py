@@ -7,7 +7,8 @@ from dataclasses import dataclass, field
 from jsonschema import Draft202012Validator
 
 from .error_classifier import classify_error
-from .planner import is_numeric_expression, is_reference, validate_plan
+from .planner import (has_total_budget, is_budget_allocation_question,
+                      is_numeric_expression, is_reference, validate_plan)
 
 
 @dataclass
@@ -44,7 +45,11 @@ class SelfCorrector:
                 r"preference|activity|activities|itinerary|hotel choice", q, re.I)]
         if budget_hotels:
             questions = [q for q in questions if not re.search(
-                r"specific hotel|which hotel|hotel choice|accommodation choice|choose a hotel", q, re.I)]
+                r"specific hotel|which hotel|hotel choice|accommodation choice|choose a hotel|"
+                r"how much.*(?:hotel|accommodation)|(?:hotel|accommodation).*(?:budget|spend|allocate)|"
+                r"budget.*(?:hotel|accommodation)", q, re.I)]
+        if has_total_budget(objective, context):
+            questions = [q for q in questions if not is_budget_allocation_question(q)]
         if any(tool["server_name"] == "AgentX Travel" and tool["tool_name"] == "search_flights"
                for tool in self.registry.list_tools()):
             questions = [q for q in questions if not re.search(

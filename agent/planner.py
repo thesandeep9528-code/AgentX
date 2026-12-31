@@ -90,6 +90,59 @@ def ground_calculation_steps(raw, instruction, context):
     return raw
 
 
+def has_total_budget(instruction, context=None):
+    """Detect a user-provided whole-trip budget without inferring its amount."""
+    text = str(instruction or "") + " " + json.dumps(context or {}, ensure_ascii=False, default=str)
+    has_amount = bool(re.search(
+        r"(?:₹|\bINR\s*|\bRs\.?\s*|\brupees?\s*)\d[\d,]*(?:\.\d+)?|"
+        r"\b\d[\d,]*(?:\.\d+)?\s*(?:INR|rupees?)\b", text, re.I))
+    has_total_scope = bool(re.search(
+        r"\b(?:total|overall|whole|entire)\s+(?:trip\s+)?budget\b|"
+        r"\bbudget\b.{0,45}\b(?:whole|entire|all|trip|total)\b|"
+        r"\bwhole\s+trip\b.{0,80}\b(?:cover|budget|spend|expense)\b", text, re.I))
+    return has_amount and has_total_scope
+
+
+def is_budget_allocation_question(question):
+    text = str(question or "")
+    has_category = bool(re.search(r"\bhotels?|accommodation|lodging\b", text, re.I))
+    has_allocation = bool(re.search(
+        r"\bbudget\b|\bspend(?:ing)?\b|\ballocat(?:e|ion)\b|\bhow much\b|\bamount\b", text, re.I))
+    return has_category and has_allocation
+
+
+def remove_redundant_budget_questions(raw, instruction, context=None):
+    """Drop hotel allocation questions when a whole-trip budget is already known."""
+    if (not isinstance(raw, dict) or raw.get("status") != "clarification"
+            or not isinstance(raw.get("questions"), list)
+            or not has_total_budget(instruction, context)):
+        return raw, False
+    questions = raw["questions"]
+    filtered = [question for question in questions if not is_budget_allocation_question(question)]
+    if len(filtered) == len(questions):
+        return raw, False
+    return {**raw, "questions": filtered}, True
+
+
+def has_explicit_travel_date(instruction, context=None):
+    relevant_context = {}
+    if isinstance(context, dict):
+        for source in (context, context.get("previous_context")):
+            if isinstance(source, dict):
+                relevant_context.update({key: source[key] for key in
+                    ("original_instruction", "previous_instruction", "clarification_answer")
+                    if isinstance(source.get(key), str)})
+    text = str(instruction or "") + " " + json.dumps(relevant_context, ensure_ascii=False, default=str)
+    return bool(re.search(
+        r"\b20\d{2}-\d{2}-\d{2}\b|"
+        r"\b\d{1,2}\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+        r"jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+        r"(?:\s+20\d{2})?\b|"
+        r"\b(?:this|next)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|"
+        r"\b(?:today|tomorrow|day after tomorrow)\b",
+        text, re.I))
+
+
 def check_references(value, dependencies):
     if is_reference(value):
         if (set(value) - {"$from_step", "path", "format", "fields"}
@@ -114,6 +167,8 @@ def check_references(value, dependencies):
     elif isinstance(value, list):
         for item in value:
             check_references(item, dependencies)
+    elif isinstance(value, str) and re.search(r"\$\{[^}]+\}", value):
+        raise ValueError("Use a structured step reference instead of an unresolved template string.")
 
 
 def reference_aware(keyword):
@@ -204,6 +259,12 @@ Treat explicit clarification answers as authoritative. Never ask a question agai
 when its answer is already present. Do not ask for optional itinerary preferences;
 use reasonable defaults and state them in the result. A three-day duration plus
 provided travel dates is enough to search; do not ask for an itinerary preference.
+When the user gives a total trip budget, treat it as the cap for the whole trip,
+allocate it across transport, accommodation, meals and activities, and choose
+affordable options that fit. Never ask how much of a stated total budget to spend
+on hotels or another category. If the budget cannot cover every requested item,
+explain the tradeoff and present the closest feasible itinerary without asking
+the user to repeat or divide the budget.
 Reuse completed outputs through a declared dependency on a prior step ID and a
 result reference. Never repeat an identical attempted call. Correct arguments
 only using the user's instructions or observed outputs. Ask for missing values.
@@ -222,6 +283,10 @@ When estimating a trip cost with multiple actual flight offers, use the lowest
 returned fare as the baseline, identify that choice, and show useful alternatives.
 Do not ask which flight or hotel to choose unless the user explicitly requests a
 booking or a single final selection.
+Never use the current date as a guessed travel date. If a flight search is needed
+and the user or prior task context has no explicit date or relative date such as
+tomorrow/next Friday, ask only for that travel date. Never pass template text such
+as ${step.result} as a tool argument; use a validated structured result reference.
 For an array of result objects that must become spreadsheet rows, use
 {"$from_step":"s1","path":"/results","format":"rows","fields":["title","url","description"]}.
 This declares a header row followed by values of the named fields in order.
@@ -260,6 +325,22 @@ class Planner:
                               "available_tools": self.registry.list_tools(), "prior_results": context},
                               bounded=False), default=str)
         raw = self.llm.complete_json(SYSTEM_PROMPT, payload)
+        raw, budget_question_removed = remove_redundant_budget_questions(raw, instruction, context)
+        if budget_question_removed and raw.get("status") == "clarification" and not raw["questions"]:
+            retry_payload = json.loads(payload)
+            retry_payload["correction"] = (
+                "The user's total trip budget is already known. Do not ask for a hotel or category budget. "
+                "Create the best feasible plan within that total; ask only for a genuinely required missing value."
+            )
+            raw = self.llm.complete_json(SYSTEM_PROMPT, json.dumps(retry_payload, ensure_ascii=False, default=str))
+            raw, _ = remove_redundant_budget_questions(raw, instruction, context)
+        if (isinstance(raw, dict) and raw.get("status") == "ready"
+                and any(isinstance(step, dict) and step.get("tool_name") == "search_flights"
+                        for step in raw.get("steps", []))
+                and not has_explicit_travel_date(instruction, context)):
+            raw = {"status": "clarification", "objective": raw.get("objective", instruction),
+                   "steps": [], "questions": [
+                       "What travel date should I use? Flight availability and prices depend on the date."]}
         raw = ground_calculation_steps(raw, instruction, context)
         prior = context.get("available_prior_steps", {}) if isinstance(context, dict) else {}
         try:

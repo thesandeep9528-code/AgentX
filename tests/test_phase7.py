@@ -108,6 +108,7 @@ class Phase7Tests(unittest.IsolatedAsyncioTestCase):
             "What is the exchange rate from INR to USD to assess the budget?",
             "What is the preferred flight option to summarize for total cost?",
             "Can you confirm the total budget in INR 50,000 for the trip, including expenses?",
+            "How much of the total budget should I allocate to hotels?",
         ]))
         registry = ToolRegistry()
         registry.register(ToolInfo("AgentX Travel", "search_flights", "Search real flights", {
@@ -237,7 +238,8 @@ class Phase7Tests(unittest.IsolatedAsyncioTestCase):
         session = FakeSession(handler)
         llm = ScriptedLLM([draft([step("flight", "search_flights", "AgentX Travel",
             {"origin": "DEL", "destination": "DXB", "date": "2027-01-02"})])], [evaluation(False)])
-        result = await run_instruction("Find flights", registry, {"AgentX Travel": session}, self.logger,
+        result = await run_instruction("Find flights from Delhi to Dubai on 2 January 2027", registry,
+            {"AgentX Travel": session}, self.logger,
             settings=self.settings, planner=Planner(registry, llm))
         self.assertEqual(result["status"], "failed")
         self.assertIn("SERPAPI_KEY", result["error"])
