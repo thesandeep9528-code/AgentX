@@ -6,7 +6,9 @@ import io
 import json
 import os
 import re
+import tempfile
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
 
 import pymupdf as fitz
@@ -51,22 +53,41 @@ def store_upload(task_id, filename, raw):
     if not isinstance(raw, bytes) or not raw or len(raw) > max_bytes:
         raise DocumentProcessingError(f"File must contain 1 byte to {max_bytes // (1024 * 1024)} MB.")
     document_id = os.urandom(16).hex()
-    directory = ROOT / str(task_id)
-    if not TASK_PATTERN.fullmatch(str(task_id)) or ROOT.is_symlink() or directory.is_symlink():
+    if not TASK_PATTERN.fullmatch(str(task_id)):
         raise DocumentProcessingError("Invalid task upload directory.")
-    directory.mkdir(parents=True, exist_ok=True)
-    path = directory / (document_id + extension)
+    external = _external_storage()
+    directory = ROOT / str(task_id)
+    path = None
     try:
-        with path.open("xb") as handle:
-            handle.write(raw)
-        # Validate immediately, before recording an uploaded document.
-        extract_document(path)
+        if external:
+            with tempfile.NamedTemporaryFile(suffix=extension, delete=False) as handle:
+                path = Path(handle.name)
+                handle.write(raw)
+            extract_document(path)
+            external.put("uploads", f"{task_id}/{document_id}{extension}", raw,
+                         "application/octet-stream")
+            external.put_record("upload_metadata", f"{task_id}/{document_id}",
+                                json.dumps({"filename": Path(filename).name, "extension": extension,
+                                            "size_bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}).encode())
+        else:
+            if ROOT.is_symlink() or directory.is_symlink():
+                raise DocumentProcessingError("Invalid task upload directory.")
+            directory.mkdir(parents=True, exist_ok=True)
+            path = directory / (document_id + extension)
+            with path.open("xb") as handle:
+                handle.write(raw)
+            extract_document(path)
     except DocumentProcessingError:
-        path.unlink(missing_ok=True)
+        if path:
+            path.unlink(missing_ok=True)
         raise
     except Exception:
-        path.unlink(missing_ok=True)
+        if path:
+            path.unlink(missing_ok=True)
         raise DocumentProcessingError("Uploaded document is corrupt or could not be extracted.") from None
+    finally:
+        if external and path:
+            path.unlink(missing_ok=True)
     digest = hashlib.sha256(raw).hexdigest()
     return {"document_id": document_id, "filename": Path(filename).name,
             "extension": extension, "size_bytes": len(raw), "sha256": digest}
@@ -236,6 +257,24 @@ def extract_document(path, chunk_size=None, overlap=None):
 def load_task_document(task_id, document_id):
     if not TASK_PATTERN.fullmatch(str(task_id)) or not ID_PATTERN.fullmatch(str(document_id)):
         raise DocumentProcessingError("Invalid document reference.")
+    external = _external_storage()
+    if external:
+        metadata_raw = external.get_record("upload_metadata", f"{task_id}/{document_id}")
+        if not metadata_raw:
+            raise DocumentProcessingError("Document reference is unavailable.")
+        try:
+            metadata = json.loads(metadata_raw)
+            extension = metadata["extension"]
+            if extension not in SUPPORTED:
+                raise ValueError
+            stored = external.get("uploads", f"{task_id}/{document_id}{extension}")
+            if stored is None:
+                raise ValueError
+            with tempfile.NamedTemporaryFile(suffix=extension, delete=False) as handle:
+                handle.write(stored[0])
+                return Path(handle.name)
+        except Exception:
+            raise DocumentProcessingError("Document reference is unavailable.") from None
     directory = ROOT / str(task_id)
     if ROOT.is_symlink() or directory.is_symlink():
         raise DocumentProcessingError("Unsafe document location.")
@@ -249,6 +288,32 @@ def load_task_document(task_id, document_id):
     if len(candidates) != 1:
         raise DocumentProcessingError("Document reference is unavailable.")
     return candidates[0]
+
+
+@contextmanager
+def task_document_path(task_id, document_id):
+    """Yield a local path and remove its ephemeral copy when external storage is used."""
+    external = _external_storage()
+    path = load_task_document(task_id, document_id)
+    try:
+        yield path
+    finally:
+        if external:
+            path.unlink(missing_ok=True)
+
+
+def _external_storage():
+    backend = os.getenv("AGENTX_STORAGE_BACKEND", "local").lower()
+    production = os.getenv("VERCEL") == "1" or os.getenv("AGENTX_ENV") == "production"
+    if backend == "local":
+        if production:
+            raise DocumentProcessingError("Production document storage is not configured.")
+        return None
+    try:
+        from services.storage_interface import create_storage
+        return create_storage()
+    except Exception:
+        raise DocumentProcessingError("Configured document storage is unavailable.") from None
 
 
 def retrieve_chunks(document, query, limit=5):

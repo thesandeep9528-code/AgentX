@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import re
 import uuid
 from pathlib import Path
@@ -14,7 +15,7 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 
 from .common import failure, success
 from services.document_processor import (DocumentProcessingError, extract_document,
-    load_task_document, retrieve_chunks)
+    task_document_path, retrieve_chunks)
 from services.document_comparator import compare_documents
 
 mcp = FastMCP("AgentX Documents")
@@ -29,6 +30,16 @@ def save_bytes(filename: str, extension: str, data: bytes) -> dict[str, object]:
     if filename.split(".")[0].upper() in {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}:
         return failure("invalid_filename", "Reserved filename.")
     try:
+        production = os.getenv("VERCEL") == "1" or os.getenv("AGENTX_ENV") == "production"
+        backend = os.getenv("AGENTX_STORAGE_BACKEND", "local").lower()
+        if production or backend != "local":
+            from services.storage_interface import create_storage
+            storage = create_storage()
+            key = "reports/" + filename
+            if storage.get("reports", filename) is not None:
+                return failure("file_exists", "Choose a new filename.")
+            storage.put("reports", filename, data, "application/octet-stream")
+            return success(path="storage://" + key, bytes_written=len(data))
         if REPORTS.is_symlink():
             return failure("invalid_path", "Reports directory cannot be a symbolic link.")
         REPORTS.mkdir(parents=True, exist_ok=True)
@@ -40,8 +51,12 @@ def save_bytes(filename: str, extension: str, data: bytes) -> dict[str, object]:
         return success(path=str(target), bytes_written=len(data))
     except FileExistsError:
         return failure("file_exists", "Choose a new filename.")
+    except (RuntimeError, ValueError):
+        return failure("storage_unavailable", "Configured report storage is unavailable.")
     except OSError:
         return failure("write_error", "Unable to save the report.")
+    except Exception:
+        return failure("storage_error", "Unable to save the report.")
 
 
 @mcp.tool(structured_output=True, description="Create a PDF report from plain text inside generated_reports.")
@@ -86,11 +101,12 @@ def save_report(content: str, filename: str) -> dict[str, object]:
 
 
 def load_document(task_id, document_id):
-    path = load_task_document(task_id, document_id)
-    document = extract_document(path)
+    with task_document_path(task_id, document_id) as path:
+        document = extract_document(path)
+        filename = path.name
     document["metadata"]["document_id"] = document_id
     document["metadata"]["task_id"] = task_id
-    document["metadata"]["source_filename"] = path.name
+    document["metadata"]["source_filename"] = filename
     return document
 
 

@@ -1,0 +1,13 @@
+# Remote MCP servers are disabled by default. Copy this example and set secret
+# values only in the process environment referenced by auth_env_var.
+servers: []
+
+# Example entry
+# servers:
+#   - id: team-research
+#     display_name: Team Research
+#     endpoint: https://mcp.example.invalid/mcp
+#     transport: streamable-http
+#     auth_env_var: TEAM_RESEARCH_BEARER_TOKEN
+#     timeout_seconds: 20
+#     enabled: false

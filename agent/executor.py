@@ -228,6 +228,7 @@ class ExecutionEngine:
                     raise
                 except Exception:
                     error = "MCP connection failed. The tool outcome may be unknown."
+                    self.registry.mark_server_available(step["server_name"], False)
                     try:
                         await asyncio.wait_for(session.send_ping(), timeout=2)
                     except Exception:
@@ -271,6 +272,7 @@ class ExecutionEngine:
                 self.events.emit("tool.completed", task_id, step_id=step_id, attempt=attempt,
                                  status="completed", duration=duration, output_summary=payload)
                 self.events.server_interaction(step["server_name"])
+                self.registry.mark_server_available(step["server_name"], True)
                 outputs[step_id] = payload
                 self.update(state, "completed", output_result=payload, error_message=None,
                             completion_time=utc_now(), execution_duration=time.monotonic() - started)

@@ -251,6 +251,97 @@ Live search requires a Brave key and may consume provider quota. Live webpage
 tests require outbound HTTPS access. Offline provider fixtures exercise the MCP
 execution path without claiming to be real web evidence.
 
+## Phase 10 remote MCP and deployment preparation
+
+Local development keeps the existing stdio MCP servers. Remote integrations
+use the official MCP Python SDK's Streamable HTTP transport and are configured
+in `config/mcp_servers.yaml`. Entries are disabled by default. Configure an
+HTTPS endpoint and, when required, an environment variable name for a bearer
+token. Keep token values in the deployment secret store, never in YAML. Remote
+server names qualify tools in the registry, so two servers can safely expose a
+tool with the same name. Descriptions and results from remote servers are
+untrusted input; existing schema validation and the Phase 6 approval gate still
+apply. OAuth flows and GitHub, Gmail, Calendar, Slack, Notion, and other named
+providers are not implemented or claimed as working integrations.
+
+For local development, leave `AGENTX_ENABLE_LOCAL_MCP=1` and add a remote YAML
+entry only when its actual server is available. Start AgentX as before:
+
+```powershell
+python -m streamlit run ui/app.py
+```
+
+The separate FastAPI entrypoint is `api/index.py` and can be inspected locally
+with `uvicorn api.index:app --host 127.0.0.1 --port 8000`. It exposes
+`GET /api/health`, authenticated `POST /api/tasks`, and authenticated task
+status reads. Set `AGENTX_API_BEARER_TOKEN` before using task routes. Submit
+requests with a unique `Idempotency-Key` header. Task submissions go to the
+configured durable queue; an independently deployed worker must claim and
+execute queued jobs. No in-memory background task is presented as durable.
+When external object storage is configured, generated reports return a
+`storage://reports/...` reference that the authenticated
+`GET /api/files/reports/{key}` route can retrieve.
+Apply edge-level rate limiting in production because the API's small local
+request guard does not coordinate across serverless instances.
+
+Run a worker in a separate long-lived service after configuring the same queue
+backend and database:
+
+```powershell
+python -m services.task_worker
+```
+
+The worker leases jobs from PostgreSQL in production, so abandoned running
+jobs become claimable after the lease expires. Interactive approval responses
+are not yet connected to the stateless task API; gated tools remain blocked in
+that worker path until a shared approval service is added.
+
+### Production infrastructure and limits
+
+`services/storage_interface.py` provides local SQLite and PostgreSQL plus
+S3-compatible object storage adapters. `services/task_queue.py` provides a
+durable local SQLite queue and a PostgreSQL queue using leased `SKIP LOCKED`
+claims. Apply `database/postgres_schema.sql` before using the PostgreSQL
+adapters. Production mode (`VERCEL=1` or `AGENTX_ENV=production`) rejects local
+storage and local queue selections. Configure `DATABASE_URL`,
+`AGENTX_STORAGE_BACKEND=postgres_s3`, `AGENTX_QUEUE_BACKEND=postgres`,
+`AGENTX_OBJECT_STORAGE_BUCKET`, and the cloud provider's credentials in the
+deployment secret store. Use managed PostgreSQL and a separately hosted
+S3-compatible object service. These adapters are not provisioned by this
+repository.
+
+The current Streamlit interface, Phase 9 upload paths, report paths, and
+execution/event history remain local-development components. They have not
+been migrated to the new production storage adapters. Do not deploy those
+flows to ephemeral serverless filesystem storage. The new API is a backend
+starting point, not a Vercel frontend replacement. A Vercel frontend migration
+can keep the Streamlit app for local use and add a separate React/Next.js UI
+that calls the stateless API. No `vercel.json` is included because the
+repository has not verified a Vercel Python runtime adapter or deployment.
+
+Remote MCP servers must be hosted separately with HTTPS, their own
+authentication, health checks, and capacity limits. This repository does not
+host, provision, or provide credentials for any remote provider. Health checks
+probe configured MCP endpoints and external adapters; they do not infer that
+an unconfigured service is healthy.
+
+The local event stream uses persisted SQLite event-journal row IDs as SSE
+`Last-Event-ID` cursors, so a local client can reconnect and request missed
+events. The production SSE route intentionally returns 503 until a shared
+PostgreSQL event repository is wired into the executor. Vercel function
+duration and streaming limits vary by plan and deployment settings; verify
+them against the selected plan, and use a separately hosted worker/event
+service for long tasks and cross-instance streaming. No production worker or
+shared event repository is included yet.
+
+Install dependencies and run the Phase 10 and full suites with:
+
+```powershell
+python -m pip install -r requirements.txt
+python -m unittest tests.test_phase10 -v
+python -m unittest discover -s tests -v
+```
+
 ## Phase 9 document understanding
 
 The main AgentX interface accepts multiple PDF, DOCX, TXT, CSV, XLSX, PPTX, and
