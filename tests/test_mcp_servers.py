@@ -13,6 +13,7 @@ from mcp.client.stdio import stdio_client
 from openpyxl import load_workbook
 
 from config import Settings
+from mcp_client.server_manager import connected_servers
 from mcp_servers import document_server as documents
 from mcp_servers import research_server as research
 from mcp_servers import travel_server as travel
@@ -110,6 +111,21 @@ class UtilityTests(unittest.TestCase):
             self.assertFalse(utility.calculate(expression)["ok"])
         self.assertIn("date", utility.get_current_date())
         self.assertIn('"a": 1', utility.format_data({"a": 1})["formatted"])
+
+
+class OptionalTravelDiscoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_missing_amadeus_disables_only_travel(self):
+        with patch("mcp_client.server_manager.load_settings", return_value=Settings()):
+            async with connected_servers() as connections:
+                self.assertFalse(connections.errors)
+                self.assertIn("travel_server", connections.unavailable)
+                self.assertIn("Amadeus credentials", connections.unavailable["travel_server"])
+                self.assertNotIn("AgentX Travel", connections.sessions)
+                self.assertEqual(set(connections.sessions), {
+                    "AgentX Research", "AgentX Documents", "AgentX Utilities"})
+                listed = connections.registry.list_tools()
+                self.assertEqual(len(listed), 13)
+                self.assertNotIn("AgentX Travel", {tool["server_name"] for tool in listed})
 
 
 class ProtocolTests(unittest.IsolatedAsyncioTestCase):

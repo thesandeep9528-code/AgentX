@@ -72,7 +72,7 @@ python -m mcp_servers.utility_server
 
 Set `TAVILY_API_KEY` for Tavily search, or `WEB_SEARCH_API_KEY` for a [Brave Search API](https://api-dashboard.search.brave.com/documentation/services/web-search) key. Tavily is preferred when both are configured. Webpage extraction accepts public HTTPS URLs. Summaries use the first three sentences of supplied text.
 
-Set `AMADEUS_CLIENT_ID` and `AMADEUS_CLIENT_SECRET` for [Amadeus Self-Service](https://developers.amadeus.com/) requests. Travel uses the Amadeus test endpoint, whose inventory may be limited. Search returns provider offers for one adult. Airline lookup accepts a two-character IATA code. Missing credentials produce structured errors.
+Set both `AMADEUS_CLIENT_ID` and `AMADEUS_CLIENT_SECRET` to enable [Amadeus Self-Service](https://developers.amadeus.com/) travel tools. Travel uses the Amadeus test endpoint, whose inventory may be limited. Search returns provider offers for one adult. Airline lookup accepts a two-character IATA code. Without both credentials, AgentX skips travel-tool discovery and clearly marks travel unavailable; other MCP servers remain active.
 
 Reports are saved under `generated_reports/` using simple filenames. Existing files are never overwritten. Excel input is a list of rows.
 

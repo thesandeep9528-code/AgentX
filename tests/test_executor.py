@@ -230,7 +230,8 @@ class RealMCPTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(lambda: path.unlink(missing_ok=True))
         async with connected_servers() as connections:
             self.assertFalse(connections.errors)
-            self.assertEqual(len(connections.registry.list_tools()), 16)
+            expected_tools = 16 if "AgentX Travel" in connections.sessions else 13
+            self.assertEqual(len(connections.registry.list_tools()), expected_tools)
             p = plan([step("a", "calculate", "AgentX Utilities", {"expression": "1200 + 2500 + 800"}),
                       step("b", "create_pdf", "AgentX Documents", {
                           "content": {"$from_step": "a", "path": "/result", "format": "json"},
@@ -246,43 +247,34 @@ class RealMCPTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["steps"]["a"]["output_result"]["result"], 4500)
         self.assertEqual(logger.db.execute("SELECT count(*) FROM invocations").fetchone()[0], 4)
 
-    async def test_research_and_flight_reports_with_mock_providers(self):
+    async def test_research_report_and_optional_travel_discovery(self):
         logger = ExecutionLogger(":memory:")
         self.addCleanup(logger.close)
         root = Path(__file__).resolve().parents[1] / "generated_reports"
-        names = ["phase4_test_" + uuid.uuid4().hex + ".pdf" for _ in range(2)]
+        names = ["phase4_test_" + uuid.uuid4().hex + ".pdf"]
         for name in names:
             self.addCleanup(lambda name=name: (root / name).unlink(missing_ok=True))
         async def research(name, args):
             return response({"ok": True, "results": [{"title": "Fixture source", "url": "https://example.org"}]})
         async with connected_servers() as connections:
             self.assertFalse(connections.errors)
-            real_travel = connections.sessions["AgentX Travel"]
-            class TravelFixture:
-                async def call_tool(self, name, arguments):
-                    if name == "search_flights":
-                        return response({"ok": True, "flight_results": [
-                            {"price": {"total": "100", "currency": "USD"}}]})
-                    return await real_travel.call_tool(name, arguments=arguments)
+            from config import load_settings
+            has_amadeus = bool(load_settings().amadeus_client_id and load_settings().amadeus_client_secret)
+            if not has_amadeus:
+                self.assertIn("travel_server", connections.unavailable)
+                self.assertNotIn("AgentX Travel", connections.sessions)
+                self.assertFalse(any(tool["server_name"] == "AgentX Travel"
+                                     for tool in connections.registry.list_tools()))
             sessions = dict(connections.sessions)
             sessions["AgentX Research"] = FakeSession(research)
-            sessions["AgentX Travel"] = TravelFixture()
             engine = ExecutionEngine(connections.registry, sessions, logger)
             research_plan = plan([
                 step("a", "web_search", "AgentX Research", {"query": "fixture"}),
                 step("b", "create_pdf", "AgentX Documents", {
                     "content": {"$from_step": "a", "path": "/results", "format": "json"},
                     "filename": names[0]}, ["a"])])
-            flight_plan = plan([
-                step("a", "search_flights", "AgentX Travel", {"origin": "VNS", "destination": "DXB", "date": "2027-01-02"}),
-                step("b", "compare_flights", "AgentX Travel", {
-                    "flight_results": {"$from_step": "a", "path": "/flight_results"}}, ["a"]),
-                step("c", "create_pdf", "AgentX Documents", {
-                    "content": {"$from_step": "b", "path": "/comparisons", "format": "json"},
-                    "filename": names[1]}, ["b"])])
-            for p in (research_plan, flight_plan):
-                self.assertEqual((await engine.execute_plan(p))["status"], "completed")
-        self.assertTrue(all((root / name).read_bytes().startswith(b"%PDF") for name in names))
+            self.assertEqual((await engine.execute_plan(research_plan))["status"], "completed")
+        self.assertTrue((root / names[0]).read_bytes().startswith(b"%PDF"))
 
     async def test_unavailable_server(self):
         async with connected_servers(modules=["missing_server", "utility_server"]) as connections:

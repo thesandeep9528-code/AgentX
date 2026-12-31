@@ -214,7 +214,7 @@ class HistoryStore:
 
     def server_errors(self, module):
         rows = self.query("""SELECT event_json FROM event_journal
-            WHERE event_type IN ('server.connection_failed', 'server.disconnected')
+            WHERE event_type IN ('server.connection_failed', 'server.disconnected', 'server.disabled')
             ORDER BY rowid DESC LIMIT 200""")
         events = [json.loads(row["event_json"]) for row in rows]
         return [redact(event) for event in events

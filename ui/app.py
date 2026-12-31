@@ -242,8 +242,11 @@ with top_settings.popover("⚙ Settings", use_container_width=True):
     for credential, configured in settings.credential_status().items():
         st.write(f"{'●' if configured else '○'} {credential}")
     st.caption(f"Planning model · {settings.model_name}")
-if not load_settings().openai_api_key:
+settings = load_settings()
+if not settings.openai_api_key:
     st.warning("Add OPENAI_API_KEY in your private .env file to run natural-language tasks and voice services.")
+if not settings.amadeus_client_id or not settings.amadeus_client_secret:
+    st.info("Travel is unavailable because Amadeus credentials are not configured. Other AgentX tools remain available.")
 
 with st.container(border=True):
     st.markdown("<div class='ax-section-title'>What should AgentX work on?</div>", unsafe_allow_html=True)

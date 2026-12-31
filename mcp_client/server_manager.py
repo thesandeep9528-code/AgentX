@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from mcp import StdioServerParameters
+from config import load_settings
 from monitoring.event_manager import utc_now
 
 from .remote_config import load_remote_server_configs
@@ -24,12 +25,14 @@ class DiscoveryResult:
     registry: ToolRegistry
     errors: dict[str, str]
     sessions: dict
+    unavailable: dict[str, str] | None = None
 
 
 @asynccontextmanager
 async def connected_servers(modules=None, events=None, *, remote_configs=None, include_local=None):
     registry = ToolRegistry()
     errors = {}
+    unavailable = {}
     names = set()
     sessions = {}
     connection_info = {}
@@ -60,6 +63,15 @@ async def connected_servers(modules=None, events=None, *, remote_configs=None, i
     async with AsyncExitStack() as stack:
         for module in local_modules:
             info = {"connection_id": str(uuid.uuid4()), "module": module, "server_name": module}
+            if module == "travel_server":
+                settings = load_settings()
+                if not settings.amadeus_client_id or not settings.amadeus_client_secret:
+                    message = "Travel functionality unavailable: configure both Amadeus credentials to enable flight and airline tools."
+                    info["server_name"] = "AgentX Travel"
+                    unavailable[module] = message
+                    registry.mark_server_available("AgentX Travel", False)
+                    report("server.disabled", info, "disabled", error_message=message, tools=[])
+                    continue
             params = StdioServerParameters(command=sys.executable,
                 args=["-m", f"mcp_servers.{module}"], cwd=str(ROOT))
             for attempt in range(2 if events else 1):
@@ -120,7 +132,7 @@ async def connected_servers(modules=None, events=None, *, remote_configs=None, i
         if events and sessions:
             heartbeat = asyncio.create_task(ping_servers())
         try:
-            yield DiscoveryResult(registry, errors, sessions)
+            yield DiscoveryResult(registry, errors, sessions, unavailable)
         except BaseException as exc:
             # Close MCP task groups normally before propagating caller errors.
             body_error = exc
@@ -136,4 +148,4 @@ async def connected_servers(modules=None, events=None, *, remote_configs=None, i
 
 async def discover_tools() -> DiscoveryResult:
     async with connected_servers() as result:
-        return DiscoveryResult(result.registry, result.errors, {})
+        return DiscoveryResult(result.registry, result.errors, {}, result.unavailable)

@@ -88,7 +88,12 @@ class MonitoringTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(view["completed_steps"], 3)
                 self.assertEqual(len(view["timeline"]), 6)
                 self.assertEqual(view["steps"]["c"]["depends_on"], ["a", "b"])
-                self.assertTrue(all(s["status"] == "disconnected" for s in store.servers()))
+                servers = store.servers()
+                travel = next(s for s in servers if s["module"] == "travel_server")
+                self.assertEqual(travel["status"], "disabled")
+                self.assertIn("Amadeus credentials", travel["error_message"])
+                self.assertTrue(all(s["status"] == "disconnected" for s in servers
+                                    if s["module"] != "travel_server"))
             finally:
                 logger.close()
 
