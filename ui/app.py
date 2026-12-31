@@ -20,6 +20,7 @@ from monitoring.task_monitor import TaskMonitor
 from services.application_store import ApplicationStore
 from services.document_processor import DocumentProcessingError, store_upload
 from services.memory_store import get_memory_store
+from services.voice_service import VoiceService, VoiceServiceError
 from monitoring.execution_logger import ExecutionLogger
 from monitoring.event_manager import EventManager, utc_now
 
@@ -116,6 +117,40 @@ if "pending_documents" not in st.session_state:
     st.session_state["pending_documents"] = {}
 if "document_uploader_epoch" not in st.session_state:
     st.session_state["document_uploader_epoch"] = 0
+if "voice_recording_epoch" not in st.session_state:
+    st.session_state["voice_recording_epoch"] = 0
+if "task_instruction" not in st.session_state:
+    st.session_state["task_instruction"] = st.session_state.pop("voice_transcript", "")
+if st.session_state.pop("clear_task_instruction", False):
+    st.session_state["task_instruction"] = ""
+if "spoken_responses" not in st.session_state:
+    st.session_state["spoken_responses"] = {}
+
+st.subheader("Voice instruction")
+st.caption("Record one instruction, stop when finished, then transcribe it. You can record again before submitting.")
+recording = st.audio_input("Record a voice instruction",
+                           key=f"voice_recording_{st.session_state['voice_recording_epoch']}")
+if recording is not None:
+    st.audio(recording)
+    transcribe_col, retry_col = st.columns(2)
+    if transcribe_col.button("Transcribe recording", type="primary"):
+        if not load_settings().openai_api_key:
+            st.error("An OpenAI API key is required for speech transcription.")
+        else:
+            try:
+                with st.status("Processing recording…", expanded=False) as voice_status:
+                    transcript = VoiceService().transcribe(recording.getvalue(), recording.name or "recording.wav")
+                    st.session_state["voice_transcript"] = transcript
+                    st.session_state["task_instruction"] = transcript
+                    voice_status.update(label="Transcription ready.", state="complete")
+                st.success("Speech converted to text. Review it below, then submit the task.")
+                st.rerun()
+            except VoiceServiceError as exc:
+                st.error(str(exc))
+    if retry_col.button("Clear recording and retry"):
+        st.session_state["voice_recording_epoch"] += 1
+        st.rerun()
+
 st.subheader("Documents")
 uploaded = st.file_uploader("Add documents", type=["pdf", "docx", "txt", "csv", "xlsx", "pptx", "json"],
                             accept_multiple_files=True,
@@ -138,7 +173,8 @@ for document_key in list(st.session_state["pending_documents"]):
         del st.session_state["pending_documents"][document_key]
         st.rerun()
 with st.form("new_task"):
-    instruction = st.text_area("What would you like AgentX to do?", max_chars=20000, height=110)
+    instruction = st.text_area("What would you like AgentX to do?", max_chars=20000,
+                               height=110, key="task_instruction")
     submitted = st.form_submit_button("Submit task", type="primary")
 if submitted:
     if not instruction.strip():
@@ -149,6 +185,8 @@ if submitted:
         pending = list(st.session_state["pending_documents"].values())
         st.session_state["selected_job"] = launch_job(store, instruction.strip(), uploads=pending)
         st.session_state["pending_documents"] = {}
+        st.session_state["clear_task_instruction"] = True
+        st.session_state.pop("voice_transcript", None)
         st.rerun()
 
 
@@ -252,7 +290,23 @@ def workspace():
                         st.session_state["requested_job"] = new_id
                         st.rerun()
             st.subheader("Final response")
-            st.text(result.get("response") or "No final response recorded yet.")
+            response_text = result.get("response") or ""
+            st.text(response_text or "No final response recorded yet.")
+            if response_text:
+                spoken = st.session_state["spoken_responses"].get(selected)
+                if st.button("Speak response", key="speak_response_" + selected):
+                    if not load_settings().openai_api_key:
+                        st.error("An OpenAI API key is required for speech playback.")
+                    else:
+                        try:
+                            with st.status("Preparing audio response…", expanded=False) as voice_status:
+                                spoken = VoiceService().synthesize(response_text)
+                                st.session_state["spoken_responses"][selected] = spoken
+                                voice_status.update(label="Audio response ready.", state="complete")
+                        except VoiceServiceError as exc:
+                            st.error(str(exc))
+                if spoken:
+                    st.audio(spoken, format="audio/mp3")
             issues = result.get("validation", {}).get("issues", [])
             if issues:
                 with st.expander("Evidence validation issues"):

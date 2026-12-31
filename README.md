@@ -452,3 +452,21 @@ Run memory tests with:
 ```powershell
 python -m unittest tests.test_memory -v
 ```
+
+## Phase 18 simple voice interaction
+
+The main Streamlit app includes a one-shot microphone recorder. After recording,
+select **Transcribe recording**, review or edit the transcript in the normal task
+instruction field, and submit it through the existing task pipeline. The
+recorder includes stop controls; **Clear recording and retry** resets it. A
+completed response can optionally be converted to MP3 audio with **Speak
+response**. Both speech-to-text (`gpt-4o-mini-transcribe`) and text-to-speech
+(`gpt-4o-mini-tts`) use `OPENAI_API_KEY`. Live transcription, task execution,
+and speech playback require configured credentials and the relevant MCP
+services.
+
+Run voice service and planner handoff tests with:
+
+```powershell
+python -m unittest tests.test_voice -v
+```
