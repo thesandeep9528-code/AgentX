@@ -39,10 +39,12 @@ planning; provider credentials are needed only for their corresponding tools.
 ## Startup
 
 ```powershell
-python main.py
+python -m streamlit run ui/app.py
 ```
 
-The startup status displays whether each credential is configured without printing its value.
+For a credential-presence check that never prints values, run `python main.py`.
+The read-only execution monitor is available separately with
+`python -m streamlit run ui/monitor.py`.
 
 ## Tests
 
