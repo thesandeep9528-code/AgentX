@@ -159,6 +159,27 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(llm.complete_json.call_count, 2)
         self.assertIn("general weather information", llm.complete_json.call_args.args[1])
 
+    def test_trip_followup_uses_defaults_for_optional_expense_and_activity_questions(self):
+        clarification = {"status": "clarification", "objective": "Estimate the trip", "steps": [],
+                         "questions": [
+                             "What specific expenses should I include in the estimated total cost?",
+                             "Do you have specific activities or attractions in mind?",
+                         ]}
+        ready_plan = ready("Estimate the trip within the supplied budget", [
+            step("s1", "web_search", "Research", {"query": "Dubai budget hotels flights local transit"})])
+        llm = MagicMock()
+        llm.complete_json.side_effect = [copy.deepcopy(clarification), copy.deepcopy(ready_plan)]
+        instruction = ("Plan a 3-day Dubai trip from Delhi, include flights, budget hotels, weather, "
+                       "activities and estimated total expense. My total trip budget is INR 50,000. "
+                       "Clarification: 2 January 2027; no specific activities, use your judgment.")
+
+        result = Planner(self.registry, llm=llm).plan(instruction)
+
+        self.assertEqual(result["status"], "ready")
+        self.assertEqual(llm.complete_json.call_count, 2)
+        correction = json.loads(llm.complete_json.call_args.args[1])["correction"]
+        self.assertIn("Use sensible defaults", correction)
+
     def test_prior_tool_context_is_bounded_before_openai_request(self):
         context = {"available_prior_steps": {"s1": {"output_result": {
             "text": "page text " * 5000,

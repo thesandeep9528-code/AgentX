@@ -420,6 +420,27 @@ def show_deliverables(items):
             st.caption(f"{item.get('name', 'Report')} is no longer available.")
 
 
+def clarification_chain(job):
+    """Return the root task and its persisted clarification exchanges in order."""
+    exchanges = []
+    child = job
+    visited = {job.get("job_id")}
+    while child and child.get("parent_id"):
+        parent_id = child["parent_id"]
+        if parent_id in visited:
+            break
+        visited.add(parent_id)
+        parent = store.job(parent_id)
+        if not parent:
+            break
+        exchanges.append((parent, child))
+        child = parent
+    if not exchanges:
+        return None, []
+    exchanges.reverse()
+    return exchanges[0][0], exchanges
+
+
 def workspace(polling=False):
     try:
         selected = st.session_state.get("selected_job", "new")
@@ -451,11 +472,25 @@ def workspace(polling=False):
         chat, execution = st.columns([1.55, 1], gap="large")
         with chat:
             st.markdown(f"<div class='ax-eyebrow'>Conversation · {status.replace('_', ' ')}</div>", unsafe_allow_html=True)
+            root_job, exchanges = clarification_chain(job) if job else (None, [])
             with st.chat_message("user"):
-                st.markdown(title or "Task details unavailable.")
-                if job:
+                st.markdown((root_job or job)["instruction"] if root_job or job else
+                            title or "Task details unavailable.")
+                if job and not root_job:
                     for document in (job.get("context") or {}).get("documents", []):
                         st.caption(f"Attachment · {document.get('filename')} · {document.get('extension')}")
+            for parent, child in exchanges:
+                parent_result = parent.get("result") or {}
+                questions = parent_result.get("questions", [])
+                if questions:
+                    with st.chat_message("assistant", avatar="✳"):
+                        st.markdown("**A little more detail will help me continue:**")
+                        for question in questions:
+                            st.markdown(f"- {question}")
+                answer = (child.get("context") or {}).get("clarification_answer")
+                if answer:
+                    with st.chat_message("user"):
+                        st.markdown(answer)
             if job and job.get("error"):
                 with st.chat_message("assistant", avatar="✳"):
                     st.error(job["error"])

@@ -105,10 +105,12 @@ def has_total_budget(instruction, context=None):
 
 def is_budget_allocation_question(question):
     text = str(question or "")
-    has_category = bool(re.search(r"\bhotels?|accommodation|lodging\b", text, re.I))
-    has_allocation = bool(re.search(
-        r"\bbudget\b|\bspend(?:ing)?\b|\ballocat(?:e|ion)\b|\bhow much\b|\bamount\b", text, re.I))
-    return has_category and has_allocation
+    if re.search(r"\b(?:travel|departure) date\b|\bwhen\b|\borigin\b|\bdestination\b|"
+                 r"\bfrom where\b|\bto where\b|\bhow many days\b", text, re.I):
+        return False
+    return bool(re.search(
+        r"\bbudget\b|\bspend(?:ing)?\b|\ballocat(?:e|ion)\b|\bhow much\b|\bamount\b|"
+        r"\b(?:total )?expenses?\b|\bcosts?\b|\bprices?\b", text, re.I))
 
 
 def is_optional_trip_preference_question(question, instruction, context=None):
@@ -126,12 +128,8 @@ def is_optional_trip_preference_question(question, instruction, context=None):
         r"what kind of|what type of|are you looking for)\b", text, re.I))
     asks_for_optional_detail = bool(re.search(
         r"\b(?:weather|temperature|rain|climate|hotel area|neighborhood|star rating|activities|"
-        r"attractions|cuisine|food|transport)\b", text, re.I))
-    preference_was_declined = bool(re.search(
-        r"\b(?:no preference|no (?:any )?specific|nothing specific|any is fine|anything is fine|up to you|"
-        r"you decide|use your judgment)\b", source, re.I))
-    weather_requested = bool(re.search(r"\bweather\b", source, re.I))
-    return asks_for_preference and asks_for_optional_detail and (preference_was_declined or weather_requested)
+        r"attractions|places to visit|cuisine|food|transport|cost estimate|expense estimate)\b", text, re.I))
+    return asks_for_preference and asks_for_optional_detail
 
 
 def remove_redundant_budget_questions(raw, instruction, context=None):
