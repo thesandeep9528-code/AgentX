@@ -61,55 +61,79 @@ async def connected_servers(modules=None, events=None, *, remote_configs=None, i
 
     # MCP transports use task-local cancellation scopes. Close in reverse order.
     async with AsyncExitStack() as stack:
-        for module in local_modules:
+        local_workers = []
+        local_stops = []
+        local_ready = []
+
+        async def connect_local(module, ready, stop):
             info = {"connection_id": str(uuid.uuid4()), "module": module, "server_name": module}
             params = StdioServerParameters(command=sys.executable,
                 args=["-m", f"mcp_servers.{module}"], cwd=str(ROOT))
             for attempt in range(2 if events else 1):
-                connection = await stack.enter_async_context(AsyncExitStack())
                 report("server.connecting" if attempt == 0 else "server.reconnecting", info,
                        "connecting" if attempt == 0 else "reconnecting")
                 try:
-                    async with asyncio.timeout(30):
-                        name, tools, session = await connect_session(connection, params)
-                    if name in names:
-                        raise ValueError("Duplicate server name.")
-                    candidate = ToolRegistry()
-                    for tool in tools:
-                        candidate.register(tool)
-
-                    server_tools = tools
-                    disabled_tools = {}
-                    if module == "travel_server":
-                        settings = load_settings()
-                        if not settings.serpapi_key:
-                            disabled_tools["search_flights"] = "Google Flights search is unavailable: configure SERPAPI_KEY."
-                        if not settings.amadeus_client_id or not settings.amadeus_client_secret:
-                            disabled_tools["get_airline_details"] = (
-                                "Airline lookup is unavailable: configure both Amadeus credentials.")
-                        server_tools = [tool for tool in tools if tool.name not in disabled_tools]
-                        if disabled_tools:
-                            unavailable[module] = "; ".join(disabled_tools.values())
-
-                    for tool in server_tools:
-                        registry.register(tool)
-                    registry.mark_server_available(name, True)
-                    names.add(name)
-                    sessions[name] = session
-                    info["server_name"] = name
-                    connection_info[name] = info
-                    report("server.connected", info, "connected", tools=[t.name for t in server_tools],
-                           last_interaction=utc_now())
-                    if disabled_tools:
-                        report("server.tools_disabled", info, "connected", tools=[t.name for t in server_tools],
-                               unavailable_tools=disabled_tools, error_message="; ".join(disabled_tools.values()))
-                    break
+                    async with AsyncExitStack() as connection:
+                        async with asyncio.timeout(30):
+                            name, tools, session = await connect_session(connection, params)
+                        server_tools = tools
+                        disabled_tools = {}
+                        if module == "travel_server":
+                            settings = load_settings()
+                            if not settings.serpapi_key:
+                                disabled_tools["search_flights"] = "Google Flights search is unavailable: configure SERPAPI_KEY."
+                            if not settings.amadeus_client_id or not settings.amadeus_client_secret:
+                                disabled_tools["get_airline_details"] = (
+                                    "Airline lookup is unavailable: configure both Amadeus credentials.")
+                            server_tools = [tool for tool in tools if tool.name not in disabled_tools]
+                        info["server_name"] = name
+                        if not ready.done():
+                            ready.set_result((module, name, server_tools, session, info, disabled_tools, None))
+                        await stop.wait()
+                    return
                 except Exception:
-                    errors[module] = "MCP server connection or discovery failed."
-                    report("server.connection_failed", info, "connection_failed", error_message=errors[module])
-                    await connection.aclose()
-            if module in errors and info["server_name"] in sessions:
-                del errors[module]
+                    if attempt + 1 == (2 if events else 1):
+                        if not ready.done():
+                            ready.set_result((module, None, [], None, info, {},
+                                              "MCP server connection or discovery failed."))
+
+        loop = asyncio.get_running_loop()
+        for module in local_modules:
+            ready = loop.create_future()
+            stop = asyncio.Event()
+            local_stops.append(stop)
+            local_ready.append(ready)
+            local_workers.append(asyncio.create_task(connect_local(module, ready, stop)))
+
+        try:
+            local_results = await asyncio.gather(*local_ready)
+        except BaseException:
+            for stop in local_stops:
+                stop.set()
+            await asyncio.gather(*local_workers, return_exceptions=True)
+            raise
+
+        for module, name, tools, session, info, disabled_tools, error in local_results:
+            if error:
+                errors[module] = error
+                report("server.connection_failed", info, "connection_failed", error_message=error)
+                continue
+            if name in names:
+                errors[module] = "MCP server connection or discovery failed."
+                report("server.connection_failed", info, "connection_failed", error_message=errors[module])
+                continue
+            for tool in tools:
+                registry.register(tool)
+            registry.mark_server_available(name, True)
+            names.add(name)
+            sessions[name] = session
+            connection_info[name] = info
+            report("server.connected", info, "connected", tools=[t.name for t in tools],
+                   last_interaction=utc_now())
+            if disabled_tools:
+                unavailable[module] = "; ".join(disabled_tools.values())
+                report("server.tools_disabled", info, "connected", tools=[t.name for t in tools],
+                       unavailable_tools=disabled_tools, error_message=unavailable[module])
         for remote in remote_configs:
             if not remote.enabled:
                 continue
@@ -148,6 +172,10 @@ async def connected_servers(modules=None, events=None, *, remote_configs=None, i
             if heartbeat:
                 heartbeat.cancel()
                 await asyncio.gather(heartbeat, return_exceptions=True)
+            for stop in local_stops:
+                stop.set()
+            if local_workers:
+                await asyncio.gather(*local_workers, return_exceptions=True)
             for info in connection_info.values():
                 report("server.disconnected", info, "disconnected")
     if body_error is not None:

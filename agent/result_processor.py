@@ -157,6 +157,30 @@ def render_flight_results(steps, limit=5):
     return "\n".join(lines)
 
 
+def render_utility_results(steps):
+    """Render verified utility outputs without an extra model round trip."""
+    utilities = [step for step in steps if step.get("server_name") == "AgentX Utilities"]
+    if not utilities or len(utilities) != len(steps):
+        return None
+    lines = []
+    for step in utilities:
+        output = step.get("output_result")
+        if (step.get("execution_status") != "completed" or not isinstance(output, dict)
+                or output.get("ok") is not True):
+            return None
+        tool_name = step.get("tool_name")
+        if tool_name == "calculate" and "result" in output:
+            expression = (step.get("input_arguments") or {}).get("expression", "Calculation")
+            lines.append(f"**{expression} = {output['result']}**")
+        elif tool_name == "get_current_date" and (output.get("datetime") or output.get("date")):
+            lines.append(f"**Current local date and time:** {output.get('datetime') or output.get('date')}")
+        elif tool_name == "format_data" and isinstance(output.get("formatted"), str):
+            lines.append(output["formatted"])
+        else:
+            return None
+    return "\n\n".join(lines)
+
+
 def validate_evidence(objective, history, registry=None):
     """Check observable evidence and report potential source disagreements."""
     steps = collect_results({"steps": history})
@@ -294,6 +318,7 @@ def process_result(instruction, result, llm=None):
     response = result.get("summary") or result.get("error") or f"Task status: {status}."
     research_report = result.get("research_report")
     flight_response = render_flight_results(steps)
+    utility_response = render_utility_results(steps) if status == "completed" else None
     if status in ("completed", "iteration_limit", "incomplete") and flight_response:
         response = flight_response
         if research_report:
@@ -316,6 +341,8 @@ def process_result(instruction, result, llm=None):
         if research_report["conflicts"]:
             response += "\nConflicting evidence: " + "; ".join(c["claim"] for c in research_report["conflicts"])
         response += "\nLimitations: " + " ".join(research_report["limitations"])
+    elif status == "completed" and utility_response:
+        response = utility_response
     elif status == "completed":
         evidence = [{"tool": s.get("tool_name"), "server": s.get("server_name"),
                      "status": s.get("execution_status"), "output": s.get("output_result"),

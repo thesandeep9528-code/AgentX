@@ -199,6 +199,15 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("USD 403", processed["response"])
         self.assertIn("4h 15m", processed["response"])
 
+    def test_simple_calculation_response_does_not_call_openai_again(self):
+        calculation = {"step_id": "sum", "server_name": "AgentX Utilities", "tool_name": "calculate",
+            "input_arguments": {"expression": "1200 + 2500 + 800"}, "execution_status": "completed",
+            "output_result": {"ok": True, "result": 4500}}
+        with patch("agent.result_processor.LLMClient") as llm:
+            processed = process_result("Calculate the total", {"status": "completed", "steps": [calculation]})
+        self.assertIn("1200 + 2500 + 800 = 4500", processed["response"])
+        llm.assert_not_called()
+
     def test_iteration_limited_trip_shows_verified_flights_and_gaps(self):
         flight = {"step_id": "s1", "server_name": "AgentX Travel", "tool_name": "search_flights",
             "input_arguments": {"origin": "DEL", "destination": "DXB", "date": "2027-01-02"},

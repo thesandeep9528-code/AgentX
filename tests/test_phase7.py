@@ -87,6 +87,22 @@ class Phase7Tests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result.task_completed)
         self.assertIn(result.quality_status, ("incomplete", "invalid"))
 
+    async def test_01d_verified_single_utility_result_skips_evaluator_model_call(self):
+        registry = ToolRegistry()
+        registry.register(ToolInfo("AgentX Utilities", "calculate", "Calculate", {
+            "type": "object", "properties": {"expression": {"type": "string"}},
+            "required": ["expression"]}, {"type": "object", "properties": {
+                "ok": {"type": "boolean"}, "result": {"type": "number"}},
+                "required": ["ok", "result"]}))
+        history = [{"steps": {"sum": {
+            "step_id": "sum", "server_name": "AgentX Utilities", "tool_name": "calculate",
+            "input_arguments": {"expression": "1200 + 2500 + 800"},
+            "execution_status": "completed", "output_result": {"ok": True, "result": 4500}}}}]
+        result, checks = await evaluate_task("Calculate the total", history, registry, ScriptedLLM())
+        self.assertTrue(result.task_completed)
+        self.assertIn("4500", result.summary)
+        self.assertFalse(any(issue["blocking"] for issue in checks["issues"]))
+
     async def test_02_safe_argument_repair_and_unknown_tool_rejection(self):
         registry = ToolRegistry()
         registry.register(ToolInfo("fixture", "count", "Count", {

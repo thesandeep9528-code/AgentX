@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -57,6 +58,37 @@ async def evaluate_task(objective, history, registry, llm, previous_context=None
     if research_context and not research_context["has_extracted_evidence"]:
         checks["issues"].append({"code": "unextracted_research", "blocking": True,
                                  "message": "No source webpage has been extracted.", "step_id": None})
+    # A successful one-round utility result is already locally verifiable. Avoid
+    # spending a second model round asking the model to confirm simple arithmetic,
+    # date lookup, or formatting.
+    objective_needs_more = bool(re.search(
+        r"\b(?:and|then)\s+(?:format|create|write|save|research|search|compare|generate|prepare|export|download)\b",
+        objective, re.I))
+    if isinstance(history, list) and len(history) == 1 and not objective_needs_more and not any(
+            issue.get("blocking") for issue in checks["issues"]):
+        steps = history[0].get("steps", {}) if isinstance(history[0], dict) else {}
+        safe_tools = {"calculate", "get_current_date", "format_data"}
+        if (isinstance(steps, dict) and steps and all(
+                item.get("execution_status") == "completed"
+                and item.get("server_name") == "AgentX Utilities"
+                and item.get("tool_name") in safe_tools
+                and isinstance(item.get("output_result"), dict)
+                and item["output_result"].get("ok") is True
+                for item in steps.values())):
+            summaries = []
+            for item in steps.values():
+                output = item["output_result"]
+                tool_name = item["tool_name"]
+                if tool_name == "calculate":
+                    expression = (item.get("input_arguments") or {}).get("expression", "calculation")
+                    summaries.append(f"{expression} = {output.get('result')}")
+                elif tool_name == "get_current_date":
+                    summaries.append(f"Current local date and time: {output.get('datetime') or output.get('date')}")
+                else:
+                    summaries.append(str(output.get("formatted", "Data formatted."))[:2_000])
+            return Evaluation(task_completed=True, quality_status="complete", missing_information=[],
+                              detected_issues=[], recommended_next_action="No further tool calls required.",
+                              confidence=1.0, questions=[], summary="\n".join(summaries)), checks
     payload = json.dumps(redact({"objective": objective, "history": compact_history(history) if isinstance(history, list) else history, "checks": checks,
                                  "previous_context": previous_context, "research": research_context}, bounded=False),
                          ensure_ascii=False, default=str)
