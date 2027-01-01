@@ -111,14 +111,39 @@ def is_budget_allocation_question(question):
     return has_category and has_allocation
 
 
+def is_optional_trip_preference_question(question, instruction, context=None):
+    """Detect follow-up questions that can be answered with ordinary trip defaults."""
+    text = str(question or "")
+    source = str(instruction or "") + " " + json.dumps(context or {}, ensure_ascii=False, default=str)
+    if not re.search(r"\b(?:trip|travel|itinerary|vacation|holiday)\b", source, re.I):
+        return False
+    # Never discard details needed to identify/search the trip itself.
+    if re.search(r"\b(?:travel date|departure date|when|origin|destination|from where|to where|"
+                 r"how many days|trip duration|passport|nationality)\b", text, re.I):
+        return False
+    asks_for_preference = bool(re.search(
+        r"\b(?:would you like|do you want|prefer(?:ence)?|specific(?:ally)?|which .* (?:do you|would you)|"
+        r"what kind of|what type of|are you looking for)\b", text, re.I))
+    asks_for_optional_detail = bool(re.search(
+        r"\b(?:weather|temperature|rain|climate|hotel area|neighborhood|star rating|activities|"
+        r"attractions|cuisine|food|transport)\b", text, re.I))
+    preference_was_declined = bool(re.search(
+        r"\b(?:no preference|no (?:any )?specific|nothing specific|any is fine|anything is fine|up to you|"
+        r"you decide|use your judgment)\b", source, re.I))
+    weather_requested = bool(re.search(r"\bweather\b", source, re.I))
+    return asks_for_preference and asks_for_optional_detail and (preference_was_declined or weather_requested)
+
+
 def remove_redundant_budget_questions(raw, instruction, context=None):
-    """Drop hotel allocation questions when a whole-trip budget is already known."""
+    """Drop optional trip-preference questions and already-budgeted hotel allocations."""
     if (not isinstance(raw, dict) or raw.get("status") != "clarification"
-            or not isinstance(raw.get("questions"), list)
-            or not has_total_budget(instruction, context)):
+            or not isinstance(raw.get("questions"), list)):
         return raw, False
     questions = raw["questions"]
-    filtered = [question for question in questions if not is_budget_allocation_question(question)]
+    budget_known = has_total_budget(instruction, context)
+    filtered = [question for question in questions
+                if not (budget_known and is_budget_allocation_question(question))
+                and not is_optional_trip_preference_question(question, instruction, context)]
     if len(filtered) == len(questions):
         return raw, False
     return {**raw, "questions": filtered}, True
@@ -369,8 +394,10 @@ class Planner:
         if budget_question_removed and raw.get("status") == "clarification" and not raw["questions"]:
             retry_payload = json.loads(payload)
             retry_payload["correction"] = (
-                "The user's total trip budget is already known. Do not ask for a hotel or category budget. "
-                "Create the best feasible plan within that total; ask only for a genuinely required missing value."
+                "Do not ask for optional trip preferences such as weather detail, hotel area, or activities. "
+                "Use sensible defaults, including general weather information when weather is requested. "
+                "The user's total trip budget is already known if provided; never request a category budget. "
+                "Create the best feasible plan and ask only for a genuinely required missing value, such as a travel date."
             )
             raw = self.llm.complete_json(SYSTEM_PROMPT, json.dumps(retry_payload, ensure_ascii=False, default=str))
             raw, _ = remove_redundant_budget_questions(raw, instruction, context)

@@ -145,6 +145,20 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(result["questions"], ["What travel date should I use?"])
         self.assertEqual(llm.complete_json.call_count, 1)
 
+    def test_trip_followup_does_not_repeat_optional_weather_preference(self):
+        clarification = {"status": "clarification", "objective": "Plan a Dubai trip", "steps": [],
+                         "questions": ["Would you like specific weather conditions during your stay, or is general weather information sufficient?"]}
+        ready_plan = ready("Plan the trip with general weather information", [
+            step("s1", "web_search", "Research", {"query": "Dubai weather January 2027"})])
+        llm = MagicMock()
+        llm.complete_json.side_effect = [copy.deepcopy(clarification), copy.deepcopy(ready_plan)]
+        instruction = ("Plan a 3-day Dubai trip with flights from Delhi, budget hotels and weather. "
+                       "Clarification: no any specific. Clarification: 2 Jan 2027")
+        result = Planner(self.registry, llm=llm).plan(instruction)
+        self.assertEqual(result["status"], "ready")
+        self.assertEqual(llm.complete_json.call_count, 2)
+        self.assertIn("general weather information", llm.complete_json.call_args.args[1])
+
     def test_prior_tool_context_is_bounded_before_openai_request(self):
         context = {"available_prior_steps": {"s1": {"output_result": {
             "text": "page text " * 5000,
