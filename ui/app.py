@@ -375,9 +375,14 @@ with st.container(border=True):
 
 def show_timeline(task_id):
     monitor = TaskMonitor()
-    events = history.events(task_id)
-    for event in events:
+    # A long-running task can record hundreds of real events. Keep the live DOM
+    # bounded so repeated Streamlit fragments do not retain an ever-growing UI.
+    all_events = history.events(task_id)
+    for event in all_events:
         monitor.apply(event)
+    events = all_events[-50:]
+    if len(all_events) > len(events):
+        st.caption("Showing the latest 50 activity events.")
     view = monitor.task(task_id)
     if view:
         st.progress(view["completed_steps"] / view["total_steps"] if view["total_steps"] else 0,
@@ -415,8 +420,7 @@ def show_deliverables(items):
             st.caption(f"{item.get('name', 'Report')} is no longer available.")
 
 
-@st.fragment(run_every="2s")
-def workspace():
+def workspace(polling=False):
     try:
         selected = st.session_state.get("selected_job", "new")
         legacy = history.tasks()
@@ -438,6 +442,10 @@ def workspace():
         task = next((item for item in legacy if item["task_id"] == selected), {})
         result = (job.get("result") or {}) if job else {}
         status = job["status"] if job else task.get("status", "unknown")
+        if polling and status not in ("queued", "running", "awaiting_approval"):
+            # Re-run the app once so a finished task leaves the timed fragment
+            # and stops polling until the user starts or selects another task.
+            st.rerun(scope="app")
         title = job.get("instruction", "") if job else task.get("objective", "")
         response_text = result.get("response") or (task.get("summary", "") if not job else "")
         chat, execution = st.columns([1.55, 1], gap="large")
@@ -516,4 +524,17 @@ def workspace():
         st.warning("Workspace data is temporarily unavailable. Any active task continues independently.")
 
 
-workspace()
+@st.fragment(run_every="5s")
+def live_workspace():
+    workspace(polling=True)
+
+
+selected_job = st.session_state.get("selected_job", "new")
+try:
+    selected_record = store.job(selected_job) if selected_job != "new" else None
+except (sqlite3.Error, OSError, ValueError, KeyError):
+    selected_record = None
+if selected_record and selected_record.get("status") in ("queued", "running", "awaiting_approval"):
+    live_workspace()
+else:
+    workspace()
